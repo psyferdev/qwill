@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "lib": ["es2022", "dom"],
+    "types": ["chrome"],
+    "baseUrl": ".",
+    "paths": { "@noble/*": ["./node_modules/@noble/*"] }
+  },
+  "include": ["src/**/*.ts", "../snap/src/qwill.ts"]
+}

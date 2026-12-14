@@ -1,0 +1,77 @@
+//! A wallet: an account that is not a validator.
+//!
+//! It is only an identity key. It can hold coins and tokens and sign
+//! transactions, and it has no vote key, so it never votes or earns rewards.
+//!
+//! Dev notes:
+//! - Wallets exist so people using the front end can have an account of their
+//!   own. The devnet holds the key and signs for you when you press "Send".
+//!   A real wallet keeps the key on your own device; this is a devnet shortcut.
+//! - **The key comes from the name** (like the validators'), so anyone who
+//!   knows the name can sign as that wallet. Never put value behind a devnet
+//!   wallet.
+
+use crate::address::address_of;
+use crate::announce;
+use crate::error::Result;
+use crate::network::Network;
+use crate::tx::{Body, SignedTx};
+use qwill_contracts::Address;
+use qwill_crypto::schemes::ml_dsa::DEFAULT_BACKEND;
+use qwill_crypto::Signer;
+use qwill_votes::PublicKey;
+
+pub struct Wallet {
+    pub name: String,
+    pub address: Address,
+    identity: Box<dyn Signer>,
+}
+
+impl Wallet {
+    pub fn new(name: &str, seed: &[u8; 32]) -> Result<Self> {
+        let identity = DEFAULT_BACKEND.generate_from_seed(seed)?;
+        Ok(Self {
+            name: name.to_string(),
+            address: address_of(DEFAULT_BACKEND.id(), &identity.public_key()),
+            identity,
+        })
+    }
+
+    /// Signs an announcement of `vote_key` (see `announce.rs`): how a
+    /// founding validator is named in a genesis file (`activation_slot` 0),
+    /// and how an account applies for a seat or rotates its key later.
+    pub fn announce(
+        &mut self,
+        seq: u32,
+        activation_slot: u64,
+        vote_key: &PublicKey,
+    ) -> Result<Vec<u8>> {
+        announce::build(
+            DEFAULT_BACKEND,
+            &mut *self.identity,
+            seq,
+            activation_slot,
+            vote_key,
+        )
+    }
+
+    /// Signs `message` for a contract to check with `ctx.verify`: the wire
+    /// format (`[scheme][public key][signature]`) over
+    /// `CONTRACT_MESSAGE_DOMAIN || message`, so it can never pass as a
+    /// transaction.
+    pub fn sign_for_contract(&mut self, message: &[u8]) -> Result<Vec<u8>> {
+        let mut signed = crate::contracts::CONTRACT_MESSAGE_DOMAIN.to_vec();
+        signed.extend_from_slice(message);
+        let signature = self.identity.sign(&signed)?;
+        Ok(qwill_crypto::wire::encode(
+            DEFAULT_BACKEND,
+            &self.identity.public_key(),
+            &signature,
+        ))
+    }
+
+    /// Signs a transaction, for `network`, as this wallet's account.
+    pub fn sign_tx(&mut self, network: Network, nonce: u64, body: Body) -> Result<SignedTx> {
+        SignedTx::sign(network, DEFAULT_BACKEND, &mut *self.identity, nonce, body)
+    }
+}

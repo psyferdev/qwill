@@ -1,0 +1,3 @@
+# Lets you run the CLI without installing it:  cargo qwill test
+[alias]
+qwill = "run --release --quiet -p qwill-cli --"

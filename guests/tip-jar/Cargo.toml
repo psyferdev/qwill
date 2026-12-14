@@ -1,0 +1,29 @@
+# A tip jar contract, written with qwill-sdk's #[contract] macro. Also the template
+# `qwill contract new` starts from.
+#
+# Dev notes:
+# - Its OWN workspace (the empty [workspace] table below), like
+#   guests/managed-token: it builds for the VM (`riscv64im-unknown-none-elf`,
+#   see .cargo/config.toml), the main workspace for your computer.
+# - The contract is in src/lib.rs; src/main.rs is the three lines that make
+#   it a VM program.
+# - Build:  qwill contract build   (or: cargo build --release)
+#   The result is target/riscv64im-unknown-none-elf/release/tip-jar, with its
+#   ABI manifest inside (`qwill contract abi FILE` prints it).
+[package]
+name = "tip-jar"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+qwill-sdk = { path = "../../crates/sdk" }
+
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true # the ABI manifest is in a loaded section, so stripping keeps it

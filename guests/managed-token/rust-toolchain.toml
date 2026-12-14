@@ -1,0 +1,4 @@
+# Pinned so every build of a contract produces the same bytes.
+[toolchain]
+channel = "nightly-2026-12-01"
+components = ["rust-src"]

@@ -1,0 +1,16 @@
+[package]
+name = "qwill-contract-macros"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+description = "The #[contract] macro: writes a contract's dispatcher, ABI manifest and event helpers. Use it through qwill-sdk."
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
+# Event topics are keccak256 of the event's signature, computed at compile time.
+sha3 = "0.10"

@@ -1,0 +1,8 @@
+target
+**/node_modules
+**/dist
+site
+snap
+wallet-extension
+guests/*/target
+.git

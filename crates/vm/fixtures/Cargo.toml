@@ -1,0 +1,21 @@
+# Small contracts the VM and chain tests run, each one an RV64IM program.
+# Built by ./build.sh into ../tests/fixtures/*.elf, which are committed so the
+# main test suite needs no RISC-V toolchain.
+[package]
+name = "qwill-vm-fixtures"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+qwill-contracts = { path = "../../contracts" }
+qwill-sdk = { path = "../../sdk" }
+
+[workspace]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

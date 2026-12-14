@@ -1,0 +1,29 @@
+# The ManagedToken contract compiled for the VM (RV64IM), to run inside
+# `qwill-vm`.
+#
+# Dev notes:
+# - This is its OWN workspace (the empty [workspace] table below) on purpose.
+#   The main workspace builds for your computer; this crate builds for
+#   `riscv64im-unknown-none-elf` (see .cargo/config.toml). Keeping them apart
+#   means `cargo test` at the top never builds for the VM.
+# - Build it with:  cargo build --release
+#   The result is target/riscv64im-unknown-none-elf/release/managed-token-guest
+#   (an ELF file: that is what you deploy).
+[package]
+name = "managed-token-guest"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+qwill-contracts = { path = "../../crates/contracts" }
+
+[workspace]
+
+# Size matters on a chain: a smaller contract is cheaper to store and to load.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort" # a panic ends the call as a trap
+strip = true    # the ABI manifest is in a loaded section, so stripping keeps it

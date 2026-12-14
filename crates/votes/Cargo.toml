@@ -1,0 +1,17 @@
+[package]
+name = "qwill-votes"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[features]
+# Swap SHAKE256 for BLAKE3 as the hash. Faster, but not the FIPS 205 choice.
+blake3 = ["dep:blake3"]
+
+[dependencies]
+sha3 = "0.10"
+blake3 = { version = "1", optional = true }
+rand_core = { version = "0.6", features = ["getrandom"] }
+rayon = "1"
+thiserror = "2"
+zeroize = "1"

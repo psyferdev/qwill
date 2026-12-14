@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/rv", "crates/runtime-api", "crates/crypto", "crates/votes", "crates/bench", "crates/qwill", "crates/contracts", "crates/vm", "crates/chain", "crates/contract-macros", "crates/sdk"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+publish = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+
+# Post-quantum crypto is painfully slow unoptimized; keep `cargo test` usable.
+[profile.test]
+opt-level = 3

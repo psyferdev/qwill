@@ -1,0 +1,10 @@
+# Contracts run on Qwill's RISC-V VM: 64-bit, integer + multiply (RV64IM), no
+# operating system. Stable Rust ships no prebuilt core library for that
+# target, so it is built from source here (needs the `rust-src` component,
+# which rust-toolchain.toml installs). `qwill contract build` does all this.
+[build]
+target = "riscv64im-unknown-none-elf"
+
+[unstable]
+build-std = ["core", "alloc"]
+build-std-features = ["compiler-builtins-mem"]

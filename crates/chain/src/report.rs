@@ -1,0 +1,172 @@
+//! What happened in a slot, as plain data.
+//!
+//! Dev notes:
+//! - The chain never prints. It returns these reports, and whoever runs it
+//!   (the `qwill devnet` log, the front end, a test) decides how to show them.
+//!   That keeps logs readable without tangling formatting into consensus code.
+//! - Everything here is `Clone` and owns its data, so a report can be sent to
+//!   another thread or turned into JSON without borrowing from the chain.
+
+use crate::hash::Hash;
+use crate::ledger::Coin;
+use qwill_contracts::{Address, Event};
+
+/// One slot's story.
+#[derive(Debug, Clone)]
+pub struct SlotReport {
+    pub slot: u64,
+    /// How many validators could vote this slot.
+    pub validators: usize,
+    /// Accounts whose new vote key went live at this slot.
+    pub activated: Vec<Address>,
+    pub result: SlotResult,
+}
+
+/// `Finalized` is much bigger than `Skipped`, and every slot report holds exactly
+/// one of these, so boxing it would only add a pointer to chase and change every
+/// pattern that reads a block.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum SlotResult {
+    Finalized(Finalized),
+    /// No block became final. Nobody is rewarded; the chain moves on.
+    Skipped {
+        leader: Option<Address>,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct Finalized {
+    pub block: Hash,
+    /// The id of the block before this one (all zeros for the first).
+    pub parent: Hash,
+    pub proposer: Address,
+    /// Validators whose vote counted.
+    pub voters: Vec<Address>,
+    /// Validators that were expected to vote and did not.
+    pub absent: Vec<Address>,
+    /// Votes that were sent but failed the checks.
+    pub bad_votes: usize,
+    /// Votes needed to finalize.
+    pub quorum: usize,
+    pub txs: Vec<TxReport>,
+    pub gas_used: u64,
+    /// Coins (smallest units) the transactions paid, shared among the
+    /// validators in `rewards`.
+    pub fees: u128,
+    pub rewards: Vec<Reward>,
+    /// Seat bonds returned in this slot (seats that just stopped voting).
+    pub released: Vec<Released>,
+    /// A new runtime that took over at this block, if one did.
+    pub upgraded: Option<crate::runtime::Activation>,
+}
+
+/// A seat bond given back.
+#[derive(Debug, Clone)]
+pub struct Released {
+    pub who: Address,
+    pub amount: u128,
+}
+
+#[derive(Debug, Clone)]
+pub struct Reward {
+    pub who: Address,
+    pub points: u64,
+    /// New coins (smallest units).
+    pub amount: u128,
+    /// Coins (smallest units) from this slot's fees.
+    pub fees: u128,
+}
+
+#[derive(Debug, Clone)]
+pub struct TxReport {
+    /// The transaction's id (`Tx::id`), set by the chain when it runs it.
+    pub id: Hash,
+    pub sender: Option<Address>,
+    pub kind: TxKind,
+    pub outcome: TxOutcome,
+    /// Coins (smallest units) this transaction paid. `0` for a rejected one,
+    /// a rotation announcement, or a leave.
+    pub fee: u128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TxKind {
+    Transfer {
+        coin: Coin,
+        to: Address,
+        amount: u128,
+    },
+    /// A call; `value` is the coins it carried (empty for most calls) and
+    /// `input` the bytes it sent (the method id, then its arguments), so an
+    /// explorer can show what was called.
+    Call {
+        contract: Address,
+        value: Vec<(Coin, u128)>,
+        input: Vec<u8>,
+    },
+    Announce,
+    /// A request to give up a seat.
+    Leave,
+    /// A RISC-V contract sent up to be put on the chain. `bytes` is its size.
+    Deploy {
+        bytes: usize,
+    },
+    /// A new runtime put up for a vote; `hash` is its id.
+    ProposeRuntime {
+        bytes: usize,
+        hash: Hash,
+    },
+    /// A vote for the open runtime proposal.
+    ApproveRuntime {
+        hash: Hash,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum TxOutcome {
+    /// A call ran and succeeded.
+    /// `emitters[i]` is the contract that emitted `events[i]`: calls between
+    /// contracts mean one call can produce events from several.
+    Ok {
+        gas_used: u64,
+        events: Vec<Event>,
+        emitters: Vec<Address>,
+    },
+    /// A contract was deployed (its setup call ran and succeeded) and now lives
+    /// at `contract`.
+    Deployed {
+        contract: Address,
+        gas_used: u64,
+        events: Vec<Event>,
+        emitters: Vec<Address>,
+    },
+    /// A transfer went through.
+    Moved,
+    /// A vote-key announcement was accepted. `joined` is `true` when it also
+    /// opened a seat (the bond is now locked).
+    Announced { first_slot: u64, joined: bool },
+    /// The sender's seat will stop voting at this slot (an epoch start).
+    Leaving { leaves_at: u64 },
+    /// A runtime upgrade was proposed. `activates_at` is set when the
+    /// proposer's approval alone was enough.
+    Proposed {
+        hash: Hash,
+        version: u32,
+        approvals: usize,
+        needed: usize,
+        activates_at: Option<u64>,
+    },
+    /// An approval of the open runtime proposal was counted.
+    Approved {
+        hash: Hash,
+        approvals: usize,
+        needed: usize,
+        activates_at: Option<u64>,
+    },
+    /// It ran and failed (no changes were kept). The transaction number was used.
+    Failed { reason: String, gas_used: u64 },
+    /// It was invalid (bad signature, wrong number). It did nothing at all.
+    Rejected { reason: String },
+}

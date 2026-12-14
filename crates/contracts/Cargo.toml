@@ -1,0 +1,10 @@
+[package]
+name = "qwill-contracts"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+description = "Contracts: smart contracts for Qwill, with an OpenZeppelin-style standard library."
+
+# No dependencies on purpose. Contract code is the part of a chain you most
+# want to be able to read end to end.
+[dependencies]

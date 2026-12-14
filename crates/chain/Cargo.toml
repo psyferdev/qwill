@@ -1,0 +1,23 @@
+[package]
+name = "qwill-chain"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+description = "The Qwill chain layer: addresses, contract registry, vote-key rotation, validators and utility rewards."
+
+[dependencies]
+qwill-contracts = { path = "../contracts" }
+qwill-vm = { path = "../vm" }
+qwill-crypto = { path = "../crypto" }
+qwill-votes = { path = "../votes" }
+qwill-rv = { path = "../rv" }
+qwill-runtime-api = { path = "../runtime-api" }
+sha3 = "0.10"
+# Hashes contracts can ask for (`ctx.hash`): SHA-256, and BLAKE3 in pure Rust.
+sha2 = "0.10"
+blake3 = { version = "1", default-features = false, features = ["pure"] }
+thiserror = "2"
+
+[dev-dependencies]
+# Contracts written with the #[contract] macro, run natively in tests.
+qwill-sdk = { path = "../sdk" }

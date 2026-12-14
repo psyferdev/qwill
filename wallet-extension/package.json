@@ -1,0 +1,20 @@
+{
+  "name": "qwill-wallet",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Qwill Wallet: a browser extension that keeps post-quantum keys and signs for Qwill.",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.4.0",
+    "@noble/post-quantum": "^0.7.1"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.300",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.6.0"
+  }
+}

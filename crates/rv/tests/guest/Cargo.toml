@@ -1,0 +1,14 @@
+[package]
+name = "qwill-rv-selftest"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Built on its own for riscv64im-unknown-none-elf; not part of the workspace.
+[workspace]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+lto = true
+codegen-units = 1

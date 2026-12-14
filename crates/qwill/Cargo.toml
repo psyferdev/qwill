@@ -1,0 +1,23 @@
+[package]
+# The package is `qwill-cli` because the name `qwill` is taken on crates.io.
+# The command you type is still `qwill` (see [[bin]] below).
+name = "qwill-cli"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+description = "The `qwill` command: short names for the long cargo commands."
+
+[[bin]]
+name = "qwill"
+path = "src/main.rs"
+
+[dependencies]
+qwill-votes = { path = "../votes" }
+qwill-chain = { path = "../chain" }
+qwill-vm = { path = "../vm" }  # `qwill contract`: check a contract loads, read its ABI
+qwill-contracts = { path = "../contracts" }
+rand_core = { version = "0.6", features = ["getrandom"] }
+sha2 = "0.10"  # media CIDs (sha2-256, the hash IPFS uses)
+serde_json = "1"  # ABI manifests (`qwill contract`): the one place the CLI reads arbitrary JSON
+
+[dev-dependencies]

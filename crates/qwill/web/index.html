@@ -1,0 +1,97 @@
+<!doctype html>
+<!--
+  Qwill's front end. One page, no framework, no build step, nothing fetched
+  from other sites. Served by `qwill devnet --serve` (see src/node/).
+
+  Reading map:
+    style.css      colours, type and layout (the palette is at the top)
+    app.js         starts everything: data, live updates, pages, the Send sheet
+    dom.js         tiny helpers for building elements
+    format.js      numbers, amounts, addresses
+    epoch.js       the epoch bar in the header (the chain's slow clock)
+    live.js        "Live": validators around the table, slot by slot
+    validators.js  who is doing the work, and what they earn
+    accounts.js    wallets, balances, faucet
+    stats.js       block speed, finality and the other vital signs
+    explorer.js    search blocks, transactions and accounts
+    spaces.js      small websites stored on the chain (spaces-sdk.js runs inside them)
+    streams.js     names, profiles and posts on the chain
+    space-templates.js  starter spaces and the SDK cheat sheet
+    space-backend.js    deploying and linking a space's contract
+    wallet.js      the browser wallet: keys kept in this browser, signing here
+    wallet-panel.js  its panel on the Accounts page
+    endpoint.js    which node to talk to (this one, unless the page says otherwise)
+    vendor/        qwill-core.js, generated from snap/src/qwill.ts (do not edit)
+    contracts.js      the contracts deployed on the chain
+    keys.js        vote keys and when they run out
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Qwill</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/hanken-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <div class="app">
+    <nav class="rail" aria-label="Pages">
+      <a class="brand" href="#/live" aria-label="Qwill, home">
+        <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><circle cx="15.5" cy="15" r="8" fill="none" stroke="currentColor" stroke-width="3"/><path d="M17.5 17.5l6.5 6.5" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
+        <span>Qwill</span>
+      </a>
+      <ul id="nav"></ul>
+      <p class="rail-foot"><span id="link-dot" class="dot" aria-hidden="true"></span><span id="link-text">Connecting</span></p>
+    </nav>
+
+    <div class="stage">
+      <header class="top">
+        <div class="heading">
+          <h1 id="title"></h1>
+          <p id="lede" class="lede"></p>
+          <p id="network" class="network"></p>
+          <div id="epoch"></div>
+        </div>
+        <div class="controls" role="group" aria-label="Chain clock">
+          <button class="btn devnet-only" id="play" type="button">Pause</button>
+          <button class="btn devnet-only" id="step" type="button">Next slot</button>
+          <label class="pace devnet-only">Speed
+            <select id="pace">
+              <option value="1000">Slow</option>
+              <option value="300">Steady</option>
+              <option value="80">Quick</option>
+            </select>
+          </label>
+          <button class="btn primary" id="open-send" type="button">Send</button>
+        </div>
+      </header>
+      <main id="main" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <dialog id="send" aria-labelledby="send-title">
+    <form method="dialog" id="send-form" autocomplete="off">
+      <h2 id="send-title">Send</h2>
+      <div class="field"><label for="send-from">From</label><select id="send-from" required></select></div>
+      <div class="field"><label for="send-to">To</label>
+        <input id="send-to" list="send-names" required spellcheck="false" placeholder="a name, or 0x and 40 hex digits">
+        <datalist id="send-names"></datalist></div>
+      <div class="field"><label for="send-amount">Amount</label>
+        <input id="send-amount" required inputmode="decimal" spellcheck="false" placeholder="0"></div>
+      <p id="send-note" class="muted small"></p>
+      <p id="send-error" class="error small" role="alert" hidden></p>
+      <div class="actions">
+        <button class="btn" type="button" id="send-cancel">Cancel</button>
+        <button class="btn primary" type="submit" id="send-go">Send</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toasts" role="status" aria-live="polite"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

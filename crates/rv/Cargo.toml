@@ -1,0 +1,10 @@
+[package]
+name = "qwill-rv"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+description = "A small, deterministic, gas-metered RV64IM interpreter for Qwill's runtime and contracts."
+
+# No dependencies on purpose: this crate decides what a block does, so every
+# line of it should be readable in one sitting.
+[dependencies]

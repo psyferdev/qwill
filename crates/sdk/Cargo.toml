@@ -1,0 +1,10 @@
+[package]
+name = "qwill-sdk"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+description = "Everything to write a Qwill contract: the contract library and the #[contract] macro."
+
+[dependencies]
+qwill-contracts = { path = "../contracts" }
+qwill-contract-macros = { path = "../contract-macros" }

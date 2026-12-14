@@ -1,0 +1,30 @@
+# The Qwill runtime: the chain's rules for fees, transfers and rewards, as an
+# RV64IM program that lives in chain state (see docs/decisions/0002-runtime.md).
+#
+# Its OWN workspace (the empty [workspace] table): it builds for the VM
+# (`riscv64im-unknown-none-elf`, see .cargo/config.toml).
+#
+# Build:  ./build.sh   — writes crates/chain/runtime/qwill-runtime.elf, the
+#                         genesis runtime every node starts from.
+[package]
+name = "qwill-runtime"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+qwill-runtime-api = { path = "../crates/runtime-api" }
+
+[features]
+# A second version used only by the upgrade tests: spec_version 2 and a
+# doubled base fee, so a test can see the swap happen.
+upgrade-test = []
+
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

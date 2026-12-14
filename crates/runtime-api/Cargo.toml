@@ -1,0 +1,10 @@
+[package]
+name = "qwill-runtime-api"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+description = "The interface between a Qwill node and its on-chain runtime: call numbers, methods and message formats."
+
+# no_std and no dependencies: the runtime program (RV64IM, no OS) and the
+# node both build it.
+[dependencies]
