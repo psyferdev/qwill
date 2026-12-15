@@ -1025,3 +1025,94 @@ fn spaces_get_previews_a_deploy_quote_and_streams_reads() {
     assert_eq!(status, 400);
     assert!(contract.contains("no contract linked"), "{contract}");
 }
+
+#[test]
+fn qw16_a_request_trickled_in_is_cut_off() {
+    let node = start(&[]);
+    let mut slow = TcpStream::connect(("127.0.0.1", node.port)).expect("connects");
+    slow.set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    slow.write_all(b"GET /api/state HTTP/1.1\r\n").unwrap();
+    let started = std::time::Instant::now();
+    // One header byte a second: each read is quick, the whole is not.
+    let closed = loop {
+        if started.elapsed() > Duration::from_secs(15) {
+            break false;
+        }
+        if slow.write_all(b"X").is_err() {
+            break true;
+        }
+        let mut buf = [0u8; 256];
+        match slow.read(&mut buf) {
+            Ok(_) => break true, // an answer (400) or the close
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(_) => break true,
+        }
+        std::thread::sleep(Duration::from_millis(800));
+    };
+    assert!(closed, "a trickled request was never cut off");
+    assert!(
+        started.elapsed() < Duration::from_secs(9),
+        "took {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn qw16_event_streams_cannot_take_every_connection() {
+    let node = start(&[]);
+    let open_stream = || {
+        let mut s = TcpStream::connect(("127.0.0.1", node.port)).expect("connects");
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(
+            s,
+            "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+            node.port
+        )
+        .unwrap();
+        let mut head = [0u8; 12];
+        s.read_exact(&mut head).expect("a status line");
+        (s, String::from_utf8_lossy(&head).to_string())
+    };
+    let mut held = Vec::new();
+    for _ in 0..32 {
+        let (s, head) = open_stream();
+        assert!(head.contains("200"), "{head}");
+        held.push(s);
+    }
+    let (_, refused) = open_stream();
+    assert!(refused.contains("503"), "{refused}");
+    // Ordinary requests still get through.
+    assert_eq!(get(&node, "/api/state").0, 200);
+}
+
+#[test]
+fn qw17_the_faucet_counts_visitors_by_slash_64_and_reads_every_forwarded_line() {
+    let dir = std::env::temp_dir().join(format!("qwill-serve-faucet-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let data = dir.to_str().expect("a path");
+    let node = start(&["--public", "--trust-proxy", "--data", data]);
+    let tap = |to: &str, forwarded: &[&str]| {
+        let headers: Vec<(&str, &str)> =
+            forwarded.iter().map(|f| ("X-Forwarded-For", *f)).collect();
+        call(&node, "POST", &format!("/api/faucet?to={to}"), &headers)
+    };
+    let to = |n: u8| format!("0x{}", format!("{n:02x}").repeat(20));
+    let (status, body) = tap(&to(1), &["2001:db8:1:2::1"]);
+    assert_eq!(status, 200, "{body}");
+    // Another address in the same /64 is the same visitor.
+    let (status, body) = tap(&to(2), &["2001:db8:1:2:ffff::9"]);
+    assert_ne!(status, 200, "{body}");
+    assert!(body.contains("already gave"), "{body}");
+    // A proxy sends one X-Forwarded-For line. Two lines mean the client
+    // wrote one, so the node cannot tell who is asking and pays nobody.
+    let (status, body) = tap(&to(3), &["203.0.113.9", "198.51.100.1"]);
+    assert_ne!(status, 200, "{body}");
+    assert!(body.contains("cannot tell"), "{body}");
+    // One line: the right-most entry, the one the proxy appended, decides.
+    let (status, body) = tap(&to(4), &["198.51.100.1, 203.0.113.9"]);
+    assert_eq!(status, 200, "{body}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

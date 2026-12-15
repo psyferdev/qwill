@@ -159,8 +159,13 @@ pub fn read_request(stream: &TcpStream, port: u16) -> Result<Request, Refused> {
         .set_read_timeout(Some(READ_TIMEOUT))
         .map_err(|_| Refused::Bad("socket"))?;
     let mut reader = BufReader::new(stream);
+    // The whole request line and headers must arrive within READ_TIMEOUT,
+    // not just each read: a client trickling a byte every few seconds would
+    // otherwise hold a connection forever (QW-16).
+    let deadline = std::time::Instant::now() + READ_TIMEOUT;
+    let mut forwarded_lines = 0usize;
 
-    let line = read_line(&mut reader)?;
+    let line = read_line(&mut reader, deadline)?;
     let mut parts = line.split_whitespace();
     let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next())
     else {
@@ -181,14 +186,18 @@ pub fn read_request(stream: &TcpStream, port: u16) -> Result<Request, Refused> {
         MAX_BODY
     };
     for _ in 0..MAX_HEADERS {
-        let header = read_line(&mut reader)?;
+        let header = read_line(&mut reader, deadline)?;
         if header.is_empty() {
             let mut request = finish(method, target, host, origin, port)?;
             request.range = range;
             request.client = if access().trust_proxy {
-                // Our proxy appends the address it saw last; anything before
-                // that came from the client and proves nothing.
+                // Our proxy sends one X-Forwarded-For line and appends the
+                // address it saw last; anything before that came from the
+                // client and proves nothing. More than one line means a line
+                // reached us that the proxy did not write, so we cannot tell
+                // who is asking (QW-17).
                 forwarded
+                    .filter(|_| forwarded_lines == 1)
                     .as_deref()
                     .and_then(|list| list.rsplit(',').next())
                     .and_then(|ip| ip.trim().parse().ok())
@@ -207,10 +216,11 @@ pub fn read_request(stream: &TcpStream, port: u16) -> Result<Request, Refused> {
                         UPLOADS.fetch_sub(1, Ordering::SeqCst);
                         return Err(Refused::Bad("too many uploads at once; try again shortly"));
                     }
-                    let _ = stream.set_read_timeout(Some(UPLOAD_TIMEOUT));
                 }
+                // The body too has one deadline for all of it (QW-16).
+                let allowed = if big { UPLOAD_TIMEOUT } else { READ_TIMEOUT };
                 let mut body = vec![0u8; length];
-                let read = reader.read_exact(&mut body);
+                let read = read_body(&mut reader, &mut body, std::time::Instant::now() + allowed);
                 if big {
                     UPLOADS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                 }
@@ -223,7 +233,10 @@ pub fn read_request(stream: &TcpStream, port: u16) -> Result<Request, Refused> {
             match name.trim().to_ascii_lowercase().as_str() {
                 "host" => host = value.trim().to_string(),
                 "origin" => origin = Some(value.trim().to_string()),
-                "x-forwarded-for" => forwarded = Some(value.trim().to_string()),
+                "x-forwarded-for" => {
+                    forwarded_lines += 1;
+                    forwarded = Some(value.trim().to_string());
+                }
                 "range" => range = Some(value.trim().to_string()),
                 "content-length" => {
                     let parsed: usize = value
@@ -321,15 +334,61 @@ fn is_local(host: &str, port: u16) -> bool {
         .any(|name| host == format!("{name}:{port}"))
 }
 
-fn read_line(reader: &mut BufReader<&TcpStream>) -> Result<String, Refused> {
-    let mut line = String::new();
-    // `take` bounds how much one line may read.
-    let mut limited = reader.by_ref().take(MAX_LINE as u64);
-    match limited.read_line(&mut line) {
-        Ok(0) => Err(Refused::Bad("connection closed")),
-        Ok(_) if line.ends_with('\n') => Ok(line.trim_end().to_string()),
-        Ok(_) => Err(Refused::Bad("line too long")),
-        Err(_) => Err(Refused::Bad("could not read the request")),
+/// Fills `body` before `deadline`, or fails.
+fn read_body(
+    reader: &mut BufReader<&TcpStream>,
+    body: &mut [u8],
+    deadline: std::time::Instant,
+) -> std::io::Result<()> {
+    let mut filled = 0;
+    while filled < body.len() {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        reader.get_ref().set_read_timeout(Some(left))?;
+        match reader.read(&mut body[filled..])? {
+            0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            n => filled += n,
+        }
+    }
+    Ok(())
+}
+
+/// One line of at most `MAX_LINE` bytes, read before `deadline`.
+fn read_line(
+    reader: &mut BufReader<&TcpStream>,
+    deadline: std::time::Instant,
+) -> Result<String, Refused> {
+    let mut line = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(Refused::Bad("the request took too long to arrive"));
+        }
+        reader
+            .get_ref()
+            .set_read_timeout(Some(left))
+            .map_err(|_| Refused::Bad("socket"))?;
+        let buffer = reader
+            .fill_buf()
+            .map_err(|_| Refused::Bad("could not read the request"))?;
+        if buffer.is_empty() {
+            return Err(Refused::Bad("connection closed"));
+        }
+        let (take, done) = match buffer.iter().position(|&b| b == b'\n') {
+            Some(at) => (at + 1, true),
+            None => (buffer.len(), false),
+        };
+        line.extend_from_slice(&buffer[..take]);
+        reader.consume(take);
+        if line.len() > MAX_LINE {
+            return Err(Refused::Bad("line too long"));
+        }
+        if done {
+            let text = String::from_utf8(line).map_err(|_| Refused::Bad("not text"))?;
+            return Ok(text.trim_end().to_string());
+        }
     }
 }
 

@@ -104,6 +104,8 @@ function listen() {
   events.onerror = () => {
     setLink(false);
     events.close();
+    // A busy node may refuse the stream (503): keep the page current anyway.
+    refresh();
     setTimeout(listen, EVENT_RETRY_MS);
   };
 }

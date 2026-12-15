@@ -63,6 +63,14 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_PORT: u16 = 7878;
 /// Most browser connections at once (each takes a thread).
 const MAX_CONNECTIONS: usize = 64;
+/// Most connections from one visitor at once (an IPv4 address or an IPv6
+/// /64), so one client cannot take every thread (QW-16). Not applied behind
+/// a trusted proxy, where every connection comes from the proxy: the proxy
+/// must limit per client itself.
+const MAX_PER_VISITOR: usize = 8;
+/// Most `/api/events` streams at once. Each holds a thread for as long as
+/// the page is open, so they get at most half of the threads.
+const MAX_EVENT_STREAMS: usize = MAX_CONNECTIONS / 2;
 /// How often an idle event stream says it is still alive.
 const HEARTBEAT: Duration = Duration::from_secs(15);
 /// How long a write to a browser may take before we give up on it.
@@ -94,6 +102,10 @@ struct Shared {
     changed: Condvar,
     port: u16,
     connections: AtomicUsize,
+    /// Open connections per visitor (see `MAX_PER_VISITOR`).
+    per_visitor: Mutex<std::collections::HashMap<std::net::IpAddr, usize>>,
+    /// Open event streams (see `MAX_EVENT_STREAMS`).
+    event_streams: AtomicUsize,
     /// The media store, used by connection threads directly (`media.rs`).
     media: media::Store,
 }
@@ -153,6 +165,8 @@ pub fn serve(config: &Config, options: Options) -> Result<ExitCode> {
         changed: Condvar::new(),
         port,
         connections: AtomicUsize::new(0),
+        per_visitor: Mutex::new(std::collections::HashMap::new()),
+        event_streams: AtomicUsize::new(0),
     });
 
     // The node is built on its own thread, because that thread keeps it for good.
@@ -170,15 +184,49 @@ pub fn serve(config: &Config, options: Options) -> Result<ExitCode> {
         ));
     }
 
+    let limit_visitors = !http::access().trust_proxy;
     for stream in listener.incoming().flatten() {
+        let visitor = stream
+            .peer_addr()
+            .ok()
+            .map(|a| state::visitor(a.ip()))
+            // The machine itself is the operator's own browser.
+            .filter(|ip| limit_visitors && !ip.is_loopback());
+        if let Some(who) = visitor {
+            let mut open = shared
+                .per_visitor
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let count = open.entry(who).or_default();
+            if *count >= MAX_PER_VISITOR {
+                continue; // drop it: this visitor has enough open already
+            }
+            *count += 1;
+        }
+        let release = move |shared: &Shared| {
+            if let Some(who) = visitor {
+                let mut open = shared
+                    .per_visitor
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some(count) = open.get_mut(&who) {
+                    *count -= 1;
+                    if *count == 0 {
+                        open.remove(&who);
+                    }
+                }
+            }
+        };
         if shared.connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             shared.connections.fetch_sub(1, Ordering::SeqCst);
+            release(&shared);
             continue; // drop it: the browser will retry
         }
         let shared = Arc::clone(&shared);
         spawn(move || {
             connection(stream, &shared);
             shared.connections.fetch_sub(1, Ordering::SeqCst);
+            release(&shared);
         });
     }
     Ok(ExitCode::SUCCESS)
@@ -368,6 +416,22 @@ fn route(stream: &mut TcpStream, shared: &Shared, request: &Request) -> std::io:
 
 /// Server-sent events: a ping whenever the node's version changes.
 fn events(stream: &mut TcpStream, shared: &Shared) -> std::io::Result<()> {
+    if shared.event_streams.fetch_add(1, Ordering::SeqCst) >= MAX_EVENT_STREAMS {
+        shared.event_streams.fetch_sub(1, Ordering::SeqCst);
+        // The page falls back to polling the snapshot.
+        return http::respond(
+            stream,
+            503,
+            "text/plain",
+            b"too many event streams; try again later",
+        );
+    }
+    let result = stream_events(stream, shared);
+    shared.event_streams.fetch_sub(1, Ordering::SeqCst);
+    result
+}
+
+fn stream_events(stream: &mut TcpStream, shared: &Shared) -> std::io::Result<()> {
     http::start_event_stream(stream)?;
     let mut seen = 0;
     loop {

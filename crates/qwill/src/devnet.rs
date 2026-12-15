@@ -72,7 +72,9 @@ Public node (see docs/deploy.md):
   --listen ADDR      listen on this address (default 127.0.0.1; keep it behind a
                      proxy and leave it, or 0.0.0.0 to answer directly)
   --trust-proxy      take the visitor's address from X-Forwarded-For (only with
-                     your own proxy in front: it limits the faucet per visitor)
+                     your own proxy in front: it limits the faucet per visitor).
+                     The proxy must send one X-Forwarded-For line with the
+                     visitor's address last, and limit connections per client
 
 Media (pictures and video; see docs/devs/07-media-and-ipfs.md):
   --ipfs URL         an IPFS node's RPC address (http://127.0.0.1:5001): files up
