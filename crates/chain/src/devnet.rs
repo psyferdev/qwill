@@ -519,11 +519,11 @@ impl Devnet {
                 got: signed.nonce,
             });
         }
-        let need = fees::cap(&signed.body);
-        let have = self.chain.ledger.balance_of(Coin::Native, sender);
-        if have < need {
-            return Err(Error::CannotPayFee { have, need });
-        }
+        // The chain's own admission rules: a `Leave` needs a seat that can
+        // leave, governance needs a live validator, everything else must be
+        // able to pay. A refused transaction is never journaled.
+        self.chain
+            .precheck(self.chain.next_slot(), sender, &signed.body)?;
         let tx = Tx::Signed(signed);
         self.inputs.push(Input::Tx(tx.encode()));
         self.mempool.push(tx);
@@ -771,7 +771,29 @@ impl Devnet {
         // Once one waits, the rest wait too: a sender's later transactions
         // must not overtake an earlier one (their numbers would be wrong).
         let mut full = false;
-        for tx in std::mem::take(&mut self.mempool) {
+        // Key announcements go first and never wait behind traffic: a
+        // rotation that misses its window used to halt the chain (QW-02).
+        let (announcements, rest): (Vec<Tx>, Vec<Tx>) = std::mem::take(&mut self.mempool)
+            .into_iter()
+            .partition(|tx| matches!(tx, Tx::Announce(_)));
+        for tx in announcements {
+            if self.chain.admit(slot, &tx, &mut nonces).is_ok() {
+                txs.push(tx);
+            } else if let Tx::Announce(bytes) = &tx {
+                // Refused (too late, say): tell the validator, so it keeps its
+                // current key and announces again.
+                if let Ok(verified) = crate::announce::verify(bytes) {
+                    if let Some(v) = self
+                        .validators
+                        .iter_mut()
+                        .find(|v| v.address == verified.account)
+                    {
+                        v.announcement_failed();
+                    }
+                }
+            }
+        }
+        for tx in rest {
             let asks = tx_gas(&tx);
             full = full
                 || txs.len() >= block_capacity()
@@ -801,7 +823,19 @@ impl Devnet {
                 continue;
             };
             match &tx.outcome {
-                TxOutcome::Announced { joined: true, .. } => self.seat_applicant(sender),
+                TxOutcome::Announced { joined: true, .. } => {
+                    self.seat_applicant(sender);
+                    // A validator that left and applied again waits with its
+                    // new key as `next`: the chain has it now.
+                    if let Some(v) = self.validators.iter_mut().find(|v| v.address == sender) {
+                        v.announcement_registered();
+                    }
+                }
+                TxOutcome::Announced { joined: false, .. } => {
+                    if let Some(v) = self.validators.iter_mut().find(|v| v.address == sender) {
+                        v.announcement_registered();
+                    }
+                }
                 TxOutcome::Rejected { .. } => {
                     self.applicants.retain(|a| a.address != sender);
                     if let Some(v) = self.validators.iter_mut().find(|v| v.address == sender) {

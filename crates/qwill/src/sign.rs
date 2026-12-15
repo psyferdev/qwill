@@ -19,6 +19,13 @@
 //!   back (see `qwill-votes` `store.rs`).
 //! - We verify our own signature before printing it, so a bug can never hand
 //!   you a signature that the network would reject.
+//! - Never restore `vote-key/` from a backup or copy it to another machine:
+//!   an old state signs used slots again, and two signatures on one slot let
+//!   anyone forge votes. The key refuses to load on a machine other than the
+//!   one that made it (`qwill rotate` makes a new one), and is excluded from
+//!   Time Machine. A restore on the same machine is caught only by moving the
+//!   key to the chain's slot first (`VoteKey::advance_to`), which a node must
+//!   do at start-up; `--slot` is how a script signs at the chain's slot.
 //! - Real validators sign the chain's slot number, not "the next free slot".
 //!   `--slot` is how a script does that; the default is for manual use.
 

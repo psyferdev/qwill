@@ -6,8 +6,14 @@
 //! * **Quantum-safe.** Security rests on hash functions alone.
 //! * **Forward-secure.** Stealing today's key cannot forge yesterday's votes,
 //!   which defeats long-range attacks.
-//! * **Equivocation-proof by construction.** A key cannot sign two different
-//!   messages for the same slot, even through a bug or a crash and restart.
+//! * **One signature per slot.** A key cannot sign two different messages for
+//!   the same slot, even through a bug or a crash and restart. This holds as
+//!   long as the state is never rolled back from outside: a restored backup
+//!   or a copied key directory would sign used slots again (see `store.rs`
+//!   for the guards, and call `VoteKey::advance_to` with the chain's slot).
+//!
+//! Forward security covers the slots the key has moved past, so a running
+//! validator calls `advance_to` every slot, silent ones included.
 //!
 //! The design follows FIPS 205 (SLH-DSA): WOTS+ one-time signatures under a
 //! Merkle tree, with tweakable hashes of the form `H(pk_seed || address || x)`.

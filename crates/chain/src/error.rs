@@ -32,6 +32,8 @@ pub enum Error {
     FaucetOff,
     #[error("bad genesis: {0}")]
     BadGenesis(String),
+    #[error("a new seat must start voting by slot {latest}, not {first_slot}")]
+    JoinTooLate { first_slot: u64, latest: u64 },
     #[error("runtime failed: {0}")]
     Runtime(String),
     #[error("runtime upgrade refused: {0}")]

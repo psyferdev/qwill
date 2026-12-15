@@ -27,6 +27,11 @@ pub enum Error {
     #[error("saved secret state does not match the public key")]
     StateMismatch,
 
+    /// The key directory was made on another machine. Running a copied key
+    /// can sign a slot twice, which lets anyone forge its votes.
+    #[error("this vote key was made on another machine; never copy a vote key, make a new one here (`qwill rotate`)")]
+    KeyMoved,
+
     #[error("operating system random number generator failed")]
     Random,
 

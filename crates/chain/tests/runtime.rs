@@ -279,7 +279,8 @@ fn only_voting_seats_take_part() {
     let done = run_block(&mut chain, &mut vs, vec![tx]);
     assert!(matches!(done.txs[0].outcome, TxOutcome::Rejected { .. }));
 
-    // Funded, it pays and is told no.
+    // Funded, it is still refused before paying (QW-01, QW-03): only
+    // validators with a live vote key take part in upgrades.
     let tx = signed(
         &mut vs[0],
         &chain,
@@ -301,11 +302,9 @@ fn only_voting_seats_take_part() {
             .unwrap(),
     );
     let done = run_block(&mut chain, &mut vs, vec![tx]);
-    assert!(reason(&done.txs[0].outcome).contains("only a voting seat"));
-    assert_eq!(
-        chain.ledger.balance(outsider.address),
-        before - done.txs[0].fee
-    );
+    assert!(reason(&done.txs[0].outcome).contains("only a validator"));
+    assert_eq!(done.txs[0].fee, 0);
+    assert_eq!(chain.ledger.balance(outsider.address), before);
     assert!(chain.upgrades().open().is_none());
 }
 

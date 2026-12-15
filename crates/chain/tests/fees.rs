@@ -346,13 +346,32 @@ fn a_funded_sender_pays_and_the_validators_get_it() {
 }
 
 #[test]
-fn a_leave_asks_for_no_coins_at_all() {
-    // The account holds none, and the chain still takes the request.
-    let (chain, _, mut poor) = chain_with(0);
-    let signed = poor.sign_tx(Network::Testnet, 0, Body::Leave).unwrap();
-    assert!(chain
-        .admit(0, &Tx::Signed(signed), &mut Default::default())
-        .is_ok());
+fn a_leave_is_refused_unless_the_sender_can_actually_leave() {
+    // Regression for QW-07: `Leave` is free, so an account without a seat
+    // must not be able to send one (it used to fill blocks and the journal
+    // at no cost). Refused at admission, it never takes a slot.
+    let (mut chain, mut validators, mut poor) = chain_with(0);
+    let leave = poor.sign_tx(Network::Testnet, 0, Body::Leave).unwrap();
+    assert!(matches!(
+        chain.admit(0, &Tx::Signed(leave.clone()), &mut Default::default()),
+        Err(Error::NoSeat(_))
+    ));
+    // Even if a proposer includes it, it changes nothing: no fee, and the
+    // nonce never moves (an account is only kept while it has a balance or a
+    // used nonce, so none is created).
+    let done = run_block(&mut chain, &mut validators, vec![Tx::Signed(leave)]);
+    assert!(matches!(done.txs[0].outcome, TxOutcome::Rejected { .. }));
+    assert_eq!(done.txs[0].fee, 0);
+    assert_eq!(chain.ledger.nonce(poor.address), 0);
+    // A founder can't leave a four-seat set either, so it is refused too.
+    let me = validators[0].address;
+    let founder_leave = validators[0]
+        .sign_tx(Network::Testnet, chain.ledger.nonce(me), Body::Leave)
+        .unwrap();
+    assert!(matches!(
+        chain.admit(chain.next_slot(), &Tx::Signed(founder_leave), &mut Default::default()),
+        Err(Error::TooFewSeats(_))
+    ));
 }
 
 #[test]

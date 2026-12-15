@@ -118,6 +118,69 @@ impl Runtime {
         &self.code
     }
 
+    /// Runs every method once on throwaway state: a runtime that can't
+    /// check, price, apply a transfer or end a block is refused before it
+    /// can be voted in (QW-03).
+    pub(crate) fn smoke_test(&self, network: Network) -> Result<()> {
+        let fail = |what: &str, why: String| {
+            Error::UpgradeRefused(format!("runtime failed its {what} check: {why}"))
+        };
+        let (alice, bob) = (Address([0xA1; 20]), Address([0xB0; 20]));
+        let mut ledger = Ledger::default();
+        ledger.mint(alice, 1_000_000_000).map_err(|e| fail("setup", e.to_string()))?;
+        let transfer = crate::tx::Body::Transfer {
+            coin: crate::ledger::Coin::Native,
+            to: bob,
+            amount: 5,
+        }
+        .encode();
+        self.check(&ledger, network, alice, &transfer)
+            .map_err(|e| fail("CHECK", e.to_string()))?;
+        self.fee_cap(&ledger, network, &transfer)
+            .map_err(|e| fail("FEE_CAP", e.to_string()))?;
+        self.params(&ledger, network, 0, 4)
+            .map_err(|e| fail("PARAMS", e.to_string()))?;
+        let (mut contracts, vm, mut seats) = (Registry::default(), Vm::new(), Seats::default());
+        let world = World {
+            ledger: &mut ledger,
+            contracts: &mut contracts,
+            vm: &vm,
+            seats: &mut seats,
+            network,
+            slot: 1,
+            sender: Some(alice),
+        };
+        match self.apply(world, 0, &transfer) {
+            Applied::Ran { applied, .. } if applied.outcome == api::outcome::MOVED => {}
+            Applied::Ran { applied, .. } => {
+                return Err(fail("APPLY", format!("a plain transfer came back as outcome {}", applied.outcome)))
+            }
+            Applied::Crashed { reason, .. } => return Err(fail("APPLY", reason)),
+        }
+        if ledger.balance(bob) != 5 {
+            return Err(fail("APPLY", "a transfer of 5 did not arrive".into()));
+        }
+        let block = api::EndBlock {
+            slot: 1,
+            seats: 1,
+            proposer: alice.0,
+            txs_served: 1,
+            voters: vec![alice.0],
+        };
+        let world = World {
+            ledger: &mut ledger,
+            contracts: &mut contracts,
+            vm: &vm,
+            seats: &mut seats,
+            network,
+            slot: 1,
+            sender: None,
+        };
+        self.end_block(world, &block)
+            .map_err(|why| fail("END_BLOCK", why))?;
+        Ok(())
+    }
+
     /// One call on a fresh machine. On any failure the host's writes since
     /// its last savepoint are undone.
     fn run(&self, host: &mut Host<'_>, input: &[u8]) -> std::result::Result<Vec<u8>, String> {
@@ -275,13 +338,10 @@ pub(crate) struct World<'a> {
     pub contracts: &'a mut Registry,
     pub vm: &'a Vm,
     pub seats: &'a mut Seats,
-    pub upgrades: &'a mut Upgrades,
     pub network: Network,
     pub slot: u64,
     /// The transaction's sender; `None` at the end of a block.
     pub sender: Option<Address>,
-    /// The running runtime's version (a proposal must be newer).
-    pub version: u32,
 }
 
 enum Env<'a> {
@@ -576,41 +636,6 @@ impl<'a> Host<'a> {
                 };
                 self.finish_effect(cx, outcome)?;
             }
-            nr::PROPOSE => {
-                let code = cx.read(cx.arg(0), cx.arg(1))?.to_vec();
-                self.savepoint()?;
-                let (sender, world) = self.sender()?;
-                let outcome = match world.upgrades.propose(
-                    sender,
-                    &code,
-                    world.version,
-                    world.seats,
-                    world.slot,
-                ) {
-                    Ok(outcome) => outcome,
-                    Err(error) => TxOutcome::Failed {
-                        reason: error.to_string(),
-                        gas_used: 0,
-                    },
-                };
-                self.finish_effect(cx, outcome)?;
-            }
-            nr::APPROVE => {
-                let hash: Hash = cx.read(cx.arg(0), 32)?.try_into().expect("32 bytes");
-                self.savepoint()?;
-                let (sender, world) = self.sender()?;
-                let outcome = match world
-                    .upgrades
-                    .approve(sender, hash, world.seats, world.slot)
-                {
-                    Ok(outcome) => outcome,
-                    Err(error) => TxOutcome::Failed {
-                        reason: error.to_string(),
-                        gas_used: 0,
-                    },
-                };
-                self.finish_effect(cx, outcome)?;
-            }
             other => return Err(format!("unknown runtime call {other}")),
         }
         Ok(Flow::Continue)
@@ -698,18 +723,22 @@ impl Upgrades {
         }
     }
 
-    fn propose(
+    /// A validator proposes `code`. The node calls this itself, never the
+    /// runtime, so a broken runtime can always be replaced (QW-03). Only
+    /// validators with a live vote key at `slot` take part (QW-01).
+    pub(crate) fn propose(
         &mut self,
         who: Address,
         code: &[u8],
         current: u32,
-        seats: &Seats,
+        voters: &BTreeSet<Address>,
         slot: u64,
+        network: Network,
     ) -> Result<TxOutcome> {
         let refused = |why: &str| Err(Error::UpgradeRefused(why.into()));
         self.expire(slot);
-        if !seats.active_at(who, slot) {
-            return refused("only a voting seat can propose a runtime");
+        if !voters.contains(&who) {
+            return refused("only a validator with a live vote key can propose a runtime");
         }
         if self.open.is_some() {
             return refused("a runtime proposal is already open");
@@ -721,6 +750,7 @@ impl Upgrades {
                 runtime.version()
             )));
         }
+        runtime.smoke_test(network)?;
         let (hash, version) = (runtime.hash(), runtime.version());
         self.open = Some(Proposal {
             runtime,
@@ -729,7 +759,7 @@ impl Upgrades {
             approvals: BTreeSet::from([who]),
             activates_at: None,
         });
-        let (approvals, needed, activates_at) = self.tally(seats, slot);
+        let (approvals, needed, activates_at) = self.tally(voters, slot);
         Ok(TxOutcome::Proposed {
             hash,
             version,
@@ -739,11 +769,18 @@ impl Upgrades {
         })
     }
 
-    fn approve(&mut self, who: Address, hash: Hash, seats: &Seats, slot: u64) -> Result<TxOutcome> {
+    /// A validator approves the open proposal.
+    pub(crate) fn approve(
+        &mut self,
+        who: Address,
+        hash: Hash,
+        voters: &BTreeSet<Address>,
+        slot: u64,
+    ) -> Result<TxOutcome> {
         let refused = |why: &str| Err(Error::UpgradeRefused(why.into()));
         self.expire(slot);
-        if !seats.active_at(who, slot) {
-            return refused("only a voting seat can approve a runtime");
+        if !voters.contains(&who) {
+            return refused("only a validator with a live vote key can approve a runtime");
         }
         let Some(open) = self.open.as_mut().filter(|p| p.runtime.hash() == hash) else {
             return refused("no open runtime proposal has that hash");
@@ -752,7 +789,7 @@ impl Upgrades {
             return refused("that runtime is already approved");
         }
         open.approvals.insert(who);
-        let (approvals, needed, activates_at) = self.tally(seats, slot);
+        let (approvals, needed, activates_at) = self.tally(voters, slot);
         Ok(TxOutcome::Approved {
             hash,
             approvals,
@@ -761,19 +798,15 @@ impl Upgrades {
         })
     }
 
-    /// Counts approvals from seats still voting; schedules the runtime once
-    /// more than two thirds approve. `(approvals, needed, activates_at)`.
-    fn tally(&mut self, seats: &Seats, slot: u64) -> (usize, usize, Option<u64>) {
+    /// Counts approvals from validators voting at `slot`; schedules the
+    /// runtime once more than two thirds of them approve.
+    /// `(approvals, needed, activates_at)`.
+    fn tally(&mut self, voters: &BTreeSet<Address>, slot: u64) -> (usize, usize, Option<u64>) {
         let Some(open) = self.open.as_mut() else {
             return (0, 0, None);
         };
-        let voting = seats.voting_at(slot);
-        let needed = voting * 2 / 3 + 1;
-        let approvals = open
-            .approvals
-            .iter()
-            .filter(|who| seats.active_at(**who, slot))
-            .count();
+        let needed = voters.len() * 2 / 3 + 1;
+        let approvals = open.approvals.intersection(voters).count();
         if approvals >= needed && open.activates_at.is_none() {
             open.activates_at =
                 Some(next_epoch_start(slot) + UPGRADE_DELAY_EPOCHS * SLOTS_PER_EPOCH);

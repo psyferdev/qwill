@@ -1,0 +1,236 @@
+//! Regression tests for the December 2026 security review (QW-01, QW-03).
+//! Each test is the review's proof of concept, turned around to show the
+//! attack no longer works. QW-07's test lives in `fees.rs`.
+
+use qwill_chain::{
+    runtime_hash, Allocation, Behavior, Block, Body, Chain, Coin, Error, Genesis, Network, Tx,
+    TxOutcome, Validator, Vote, SLOTS_PER_EPOCH,
+};
+
+const V2: &[u8] = include_bytes!("fixtures/runtime-v2.elf");
+const BROKEN: &[u8] = include_bytes!("fixtures/runtime-broken.elf");
+const V3: &[u8] = include_bytes!("fixtures/runtime-v3.elf");
+
+const NAMES: [&str; 4] = ["alice", "bob", "carol", "dave"];
+
+/// A testnet of `n` founders with keys covering `2^height` slots; each
+/// founder holds 1,000 QWL spare.
+fn testnet(n: usize, height: u8) -> (Chain, Vec<Validator>) {
+    let mut start = Genesis::new(Network::Testnet);
+    let mut validators = Vec::new();
+    for (i, name) in NAMES.iter().take(n).enumerate() {
+        let (v, first) = Validator::new(name, &[i as u8 + 1; 32], height, Behavior::Steady).unwrap();
+        start.founders.push(first);
+        start.allocations.push(Allocation {
+            label: "spare".into(),
+            coin: Coin::Native,
+            who: v.address,
+            amount: 1_000_000_000_000,
+        });
+        validators.push(v);
+    }
+    (Chain::from_genesis(&start).unwrap(), validators)
+}
+
+fn run_block(chain: &mut Chain, vs: &mut [Validator], txs: Vec<Tx>) -> qwill_chain::Finalized {
+    let slot = chain.next_slot();
+    let block = Block {
+        slot,
+        parent: chain.head(),
+        proposer: chain.leader(slot).unwrap(),
+        txs,
+    };
+    let id = block.hash();
+    let votes: Vec<Vote> = vs.iter_mut().filter_map(|v| v.vote(slot, &id)).collect();
+    chain.finalize(&block, &votes).unwrap()
+}
+
+fn signed(v: &mut Validator, chain: &Chain, body: Body) -> Tx {
+    let nonce = chain.ledger.nonce(v.address);
+    Tx::Signed(v.sign_tx(Network::Testnet, nonce, body).unwrap())
+}
+
+fn fund(chain: &mut Chain, vs: &mut [Validator], to: qwill_contracts::Address, amount: u128) {
+    let tx = signed(
+        &mut vs[0],
+        chain,
+        Body::Transfer {
+            coin: Coin::Native,
+            to,
+            amount,
+        },
+    );
+    run_block(chain, vs, vec![tx]);
+}
+
+#[test]
+fn qw01_a_seat_cannot_wait_far_ahead_without_voting() {
+    // The attack: bonded seats whose first key goes live epochs away. They
+    // never vote on blocks but used to count in the upgrade vote and toward
+    // MAX_SEATS. Now an application must go live within about one epoch.
+    let (mut chain, mut vs) = testnet(4, 4);
+    let far = 40 * SLOTS_PER_EPOCH;
+    let (phantom, announcement) = Validator::new_joining("phantom", &[200; 32], 4, far).unwrap();
+    fund(&mut chain, &mut vs, phantom.address, 1_000_000_000);
+    let err = chain
+        .admit(chain.next_slot(), &Tx::Announce(announcement.clone()), &mut Default::default())
+        .unwrap_err();
+    assert!(matches!(err, Error::JoinTooLate { .. }), "{err}");
+    // Included by a proposer anyway, it opens no seat.
+    let done = run_block(&mut chain, &mut vs, vec![Tx::Announce(announcement)]);
+    assert!(!chain.seats.holds(phantom.address), "{:?}", done.txs);
+    // The next epoch start is still fine.
+    let (joiner, next) = Validator::new_joining("joiner", &[201; 32], 4, SLOTS_PER_EPOCH).unwrap();
+    fund(&mut chain, &mut vs, joiner.address, 1_000_000_000);
+    chain
+        .admit(chain.next_slot(), &Tx::Announce(next.clone()), &mut Default::default())
+        .expect("a seat starting at the next epoch is fine");
+}
+
+#[test]
+fn qw01_only_live_validators_vote_on_upgrades() {
+    // A seat that has applied but whose key is not live yet takes no part.
+    let (mut chain, mut vs) = testnet(4, 4);
+    let (mut waiting, announcement) =
+        Validator::new_joining("waiting", &[202; 32], 4, SLOTS_PER_EPOCH).unwrap();
+    fund(&mut chain, &mut vs, waiting.address, 1_000_000_000);
+    run_block(&mut chain, &mut vs, vec![Tx::Announce(announcement)]);
+    assert!(chain.seats.holds(waiting.address));
+    assert!(!chain.validators(chain.next_slot()).contains(&waiting.address));
+
+    let propose = signed(&mut waiting, &chain, Body::ProposeRuntime { code: V2.to_vec() });
+    assert!(matches!(
+        chain.admit(chain.next_slot(), &propose, &mut Default::default()),
+        Err(Error::UpgradeRefused(_))
+    ));
+    let done = run_block(&mut chain, &mut vs, vec![propose]);
+    assert!(matches!(done.txs[0].outcome, TxOutcome::Rejected { .. }));
+    assert_eq!(done.txs[0].fee, 0);
+
+    // The needed count is over the 4 live validators, not the 5 seats.
+    let tx = signed(&mut vs[0], &chain, Body::ProposeRuntime { code: V2.to_vec() });
+    let done = run_block(&mut chain, &mut vs, vec![tx]);
+    assert!(
+        matches!(done.txs[0].outcome, TxOutcome::Proposed { approvals: 1, needed: 3, .. }),
+        "{:?}",
+        done.txs[0].outcome
+    );
+}
+
+#[test]
+fn qw03_a_runtime_that_fails_its_smoke_test_is_refused() {
+    // A runtime that only answers VERSION used to be accepted and then
+    // could never be replaced. Now it is refused at proposal time.
+    let (mut chain, mut vs) = testnet(1, 4);
+    let mut broken_now = V2.to_vec();
+    // Corrupt the code past the headers: still an ELF, no longer a runtime.
+    let n = broken_now.len();
+    for b in &mut broken_now[n / 2..n / 2 + 64] {
+        *b = 0;
+    }
+    let tx = signed(&mut vs[0], &chain, Body::ProposeRuntime { code: broken_now });
+    let done = run_block(&mut chain, &mut vs, vec![tx]);
+    match &done.txs[0].outcome {
+        TxOutcome::Failed { reason, .. } => assert!(reason.contains("runtime"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(chain.upgrades().open().is_none());
+}
+
+#[test]
+fn qw03_a_broken_runtime_can_still_be_replaced() {
+    // The attack: a runtime that works when proposed, then fails every call
+    // once live. Governance used to pass through the runtime, so it could
+    // never be replaced. Now the node handles it alone.
+    let (mut chain, mut vs) = testnet(1, 14);
+    let tx = signed(&mut vs[0], &chain, Body::ProposeRuntime { code: BROKEN.to_vec() });
+    let done = run_block(&mut chain, &mut vs, vec![tx]);
+    let at = match done.txs[0].outcome {
+        TxOutcome::Proposed {
+            activates_at: Some(at),
+            ..
+        } => at,
+        ref other => panic!("{other:?}"),
+    };
+    while chain.next_slot() < at {
+        chain.skip_slot();
+    }
+    let done = run_block(&mut chain, &mut vs, Vec::new());
+    assert_eq!(chain.runtime().version(), 2, "the broken runtime is live");
+    assert!(done.rewards.is_empty(), "it pays nothing: it is broken");
+    let transfer = signed(
+        &mut vs[0],
+        &chain,
+        Body::Transfer {
+            coin: Coin::Native,
+            to: qwill_contracts::Address([9; 20]),
+            amount: 1,
+        },
+    );
+    let done = run_block(&mut chain, &mut vs, vec![transfer]);
+    assert!(matches!(done.txs[0].outcome, TxOutcome::Rejected { .. }));
+
+    // Still, the sole validator replaces it.
+    let tx = signed(&mut vs[0], &chain, Body::ProposeRuntime { code: V3.to_vec() });
+    let done = run_block(&mut chain, &mut vs, vec![tx]);
+    let at = match done.txs[0].outcome {
+        TxOutcome::Proposed {
+            activates_at: Some(at),
+            version: 3,
+            ..
+        } => at,
+        ref other => panic!("{other:?}"),
+    };
+    while chain.next_slot() < at {
+        chain.skip_slot();
+    }
+    let done = run_block(&mut chain, &mut vs, Vec::new());
+    let upgraded = done.upgraded.expect("version 3 took over");
+    assert_eq!(upgraded.hash, runtime_hash(V3));
+    assert_eq!(chain.runtime().version(), 3);
+    assert!(!done.rewards.is_empty(), "rewards are paid again");
+}
+
+#[test]
+fn qw02_a_gas_flood_during_rotation_no_longer_halts_the_chain() {
+    // The attack: fill blocks with calls asking for 5M gas each just as
+    // every validator rotates its vote key. Announcements used to wait
+    // behind them, miss their window, get dropped, and leave every
+    // validator holding a key the chain never registered: a permanent halt.
+    use qwill_chain::{Config, Devnet, SlotResult};
+    let config = Config {
+        validators: 4,
+        key_height: 5,
+        flaky: false,
+        traffic: false,
+        ..Config::default()
+    };
+    let mut net = Devnet::new(&config).unwrap();
+    let spam = net.create_wallet("spam").unwrap();
+    net.faucet(spam).unwrap();
+    // Rotations start around slot 20 (32-slot keys).
+    while net.chain().next_slot() < 19 {
+        net.step();
+    }
+    for _ in 0..24 {
+        net.submit_as(
+            "spam",
+            Body::Call {
+                contract: qwill_contracts::Address([0x55; 20]),
+                gas_limit: 5_000_000,
+                input: Vec::new(),
+            },
+        )
+        .unwrap();
+    }
+    // Run well past several rotations (keys last 32 slots).
+    let mut finalized = 0;
+    for _ in 0..100 {
+        if let SlotResult::Finalized(_) = net.step().result {
+            finalized += 1;
+        }
+    }
+    assert!(finalized >= 95, "only {finalized} of 100 slots were final");
+    let next = net.chain().next_slot();
+    assert_eq!(net.chain().validators(next).len(), 4, "every validator still has a live key");
+}

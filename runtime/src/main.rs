@@ -30,10 +30,16 @@ use qwill_runtime_api::{
 
 // ── The rules ───────────────────────────────────────────────────────────
 
-#[cfg(not(feature = "upgrade-test"))]
+#[cfg(not(any(
+    feature = "upgrade-test",
+    feature = "upgrade-test-broken",
+    feature = "upgrade-test-v3"
+)))]
 const SPEC_VERSION: u32 = 1;
-#[cfg(feature = "upgrade-test")]
+#[cfg(any(feature = "upgrade-test", feature = "upgrade-test-broken"))]
 const SPEC_VERSION: u32 = 2;
+#[cfg(feature = "upgrade-test-v3")]
+const SPEC_VERSION: u32 = 3;
 
 #[cfg(not(feature = "upgrade-test"))]
 const FEE_BASE: u128 = 1_000;
@@ -165,14 +171,6 @@ mod sys {
         ecall(nr::LEAVE, 0, 0)
     }
 
-    pub fn propose(code: &[u8]) -> u64 {
-        ecall(nr::PROPOSE, ptr(code.as_ptr()), code.len() as u64).0
-    }
-
-    pub fn approve(hash: &[u8; 32]) -> u64 {
-        ecall(nr::APPROVE, ptr(hash.as_ptr()), 0).0
-    }
-
     pub fn addr<T>(p: *const T) -> u64 {
         ptr(p)
     }
@@ -263,12 +261,6 @@ enum Body<'a> {
         code: &'a [u8],
         init: &'a [u8],
     },
-    Propose {
-        code: &'a [u8],
-    },
-    Approve {
-        hash: [u8; 32],
-    },
 }
 
 fn parse(bytes: &[u8]) -> Option<Body<'_>> {
@@ -310,10 +302,7 @@ fn parse(bytes: &[u8]) -> Option<Body<'_>> {
                 input: r.bytes()?,
             }
         }
-        kind::PROPOSE_RUNTIME => Body::Propose { code: r.bytes()? },
-        kind::APPROVE_RUNTIME => Body::Approve {
-            hash: r.take(32)?.try_into().ok()?,
-        },
+        // Runtime upgrades (kinds 5 and 6) are the node's business alone.
         _ => return None,
     };
     r.is_empty().then_some(body)
@@ -331,12 +320,11 @@ fn code_fee(bytes: usize) -> u128 {
 fn fee_cap(body: &Body) -> u128 {
     match body {
         Body::Leave => 0,
-        Body::Transfer { .. } | Body::Approve { .. } => FEE_BASE,
+        Body::Transfer { .. } => FEE_BASE,
         Body::Call { gas, .. } => FEE_BASE + gas_fee((*gas).min(MAX_TX_GAS)),
         Body::Deploy { gas, code, .. } => {
             FEE_BASE + gas_fee((*gas).min(MAX_TX_GAS)) + code_fee(code.len())
         }
-        Body::Propose { code } => FEE_BASE + code_fee(code.len()),
     }
 }
 
@@ -344,10 +332,9 @@ fn fee_cap(body: &Body) -> u128 {
 fn fee_due(body: &Body, gas_used: u64) -> u128 {
     let fee = match body {
         Body::Leave => 0,
-        Body::Transfer { .. } | Body::Approve { .. } => FEE_BASE,
+        Body::Transfer { .. } => FEE_BASE,
         Body::Call { .. } => FEE_BASE + gas_fee(gas_used),
         Body::Deploy { code, .. } => FEE_BASE + gas_fee(gas_used) + code_fee(code.len()),
-        Body::Propose { code } => FEE_BASE + code_fee(code.len()),
     };
     fee.min(fee_cap(body))
 }
@@ -403,7 +390,20 @@ fn mint(who: &[u8; 20], amount: u128) {
     sys::set_balance(who, balance);
 }
 
+/// The broken test build passes the node's smoke test (run at slot 1), then
+/// fails every call once live, so the tests can prove that a broken runtime
+/// can still be replaced.
+#[cfg(feature = "upgrade-test-broken")]
+fn broken_from(slot: u64) {
+    if slot >= 2 {
+        panic!("broken on purpose");
+    }
+}
+#[cfg(not(feature = "upgrade-test-broken"))]
+fn broken_from(_slot: u64) {}
+
 fn apply(tx: Apply) -> Applied {
+    broken_from(tx.slot);
     let rejected = |status, a, b| Applied {
         outcome: outcome::REJECTED,
         status,
@@ -486,16 +486,6 @@ fn apply(tx: Apply) -> Applied {
                 done.outcome = outcome::OK;
             }
         }
-        Body::Propose { code } => {
-            if sys::propose(code) == 0 {
-                done.outcome = outcome::PROPOSED;
-            }
-        }
-        Body::Approve { hash } => {
-            if sys::approve(hash) == 0 {
-                done.outcome = outcome::APPROVED;
-            }
-        }
     }
 
     // What it really cost; the rest of the reservation goes back.
@@ -529,6 +519,7 @@ fn split(pool: u128, points: &[([u8; 20], u64)], dust_to: &[u8; 20]) -> Vec<u128
 }
 
 fn end_block(block: EndBlock) -> Payouts {
+    broken_from(block.slot);
     let mut points: BTreeMap<[u8; 20], u64> = BTreeMap::new();
     for voter in &block.voters {
         *points.entry(*voter).or_default() += POINTS_VOTE;

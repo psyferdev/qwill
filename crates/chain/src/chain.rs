@@ -45,8 +45,7 @@ use crate::runtime::{status_error, Applied, Runtime, Upgrades, World};
 use crate::seats::Seats;
 use crate::settings::{
     BLOCK_GAS_LIMIT, MAINNET_SUPPLY, MAX_SEATS, MAX_TXS_PER_BLOCK, MIN_SEATS, POINTS_PER_TX,
-    POINTS_PROPOSE, POINTS_VOTE, QUORUM_DEN, QUORUM_NUM,
-};
+    POINTS_PROPOSE, POINTS_VOTE, QUORUM_DEN, QUORUM_NUM, JOIN_SLACK, SLOTS_PER_EPOCH};
 use crate::tx::{Body, SignedTx, Tx};
 use crate::votekeys::{Accepted, VoteKeys};
 use qwill_contracts::Address;
@@ -81,11 +80,9 @@ macro_rules! world {
             contracts: &mut $chain.contracts,
             vm: &$chain.vm,
             seats: &mut $chain.seats,
-            upgrades: &mut $chain.upgrades,
             network: $chain.params.network,
             slot: $slot,
             sender: $sender,
-            version: $chain.runtime.version(),
         }
     };
 }
@@ -229,6 +226,10 @@ impl Chain {
 
     /// The most `body` can cost under the runtime in force.
     pub fn fee_cap(&self, body: &Body) -> Result<u128> {
+        // Governance is priced by the node, not the runtime (QW-03).
+        if matches!(body, Body::ProposeRuntime { .. } | Body::ApproveRuntime { .. }) {
+            return Ok(fees::cap(body));
+        }
         self.runtime
             .fee_cap(&self.ledger, self.params.network, &body.encode())
     }
@@ -262,32 +263,119 @@ impl Chain {
                 // cannot actually afford several is refused again when the
                 // block runs (`apply_signed`), which costs the block a slot
                 // in its list but never breaks a rule.
-                self.check_fee(sender, &signed.body)?;
+                self.precheck(slot, sender, &signed.body)?;
                 nonces.insert(sender, expected + 1);
                 Ok(())
             }
             Tx::Announce(bytes) => {
                 let verified = self.votekeys.check(slot, bytes)?;
                 if !self.seats.holds(verified.account) {
-                    self.check_application(&verified)?;
+                    self.check_application(slot, &verified)?;
                 }
                 Ok(())
             }
         }
     }
 
-    /// The sender must hold the most the transaction can cost, plus any
-    /// coins it sends to a contract. The runtime decides.
-    fn check_fee(&self, sender: Address, body: &Body) -> Result<()> {
+    /// Whether a signed transaction may go into a block at `slot`: the
+    /// node's own rules first, then the fee. Used by block admission and by
+    /// the node's mempool, so a transaction that would be refused never takes
+    /// a block slot or a journal line.
+    pub fn precheck(&self, slot: u64, sender: Address, body: &Body) -> Result<()> {
+        match body {
+            // Free, so only a seat that can actually leave may send one
+            // (QW-07).
+            Body::Leave => self.seats.check_exit(sender)?,
+            // Governance is the node's, never the runtime's (QW-03): only a
+            // validator voting at `slot` takes part, and the fee is the
+            // node's own price list.
+            Body::ProposeRuntime { .. } | Body::ApproveRuntime { .. } => {
+                if !self.validators(slot).contains(&sender) {
+                    return Err(Error::UpgradeRefused(
+                        "only a validator with a live vote key takes part in upgrades".into(),
+                    ));
+                }
+                let need = fees::cap(body);
+                let have = self.ledger.balance(sender);
+                if have < need {
+                    return Err(Error::CannotPayFee { have, need });
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
         self.runtime
             .check(&self.ledger, self.params.network, sender, &body.encode())
+    }
+
+    /// The node's rules that don't depend on the fee, checked when a block
+    /// runs (the fee is checked there by the runtime itself).
+    fn precheck_rules(&self, sender: Address, body: &Body) -> Result<()> {
+        match body {
+            Body::Leave => self.seats.check_exit(sender),
+            _ => Ok(()),
+        }
+    }
+
+    /// Runs a runtime proposal or approval entirely in the node: nonce, fee
+    /// (fixed by the node, paid into the fee pool even if the vote is
+    /// refused), then the vote. A runtime, broken or hostile, has no say in
+    /// its own replacement.
+    fn apply_governance(&mut self, slot: u64, sender: Address, tx: &SignedTx, kind: TxKind) -> TxReport {
+        let report = |outcome, fee| TxReport {
+            id: Hash::default(),
+            sender: Some(sender),
+            kind: kind.clone(),
+            outcome,
+            fee,
+        };
+        let refuse = |error: Error| report(TxOutcome::Rejected { reason: error.to_string() }, 0);
+        if let Err(error) = self.precheck(slot, sender, &tx.body) {
+            return refuse(error);
+        }
+        let expected = self.ledger.nonce(sender);
+        if tx.nonce != expected {
+            return refuse(Error::BadNonce { expected, got: tx.nonce });
+        }
+        let fee = fees::cap(&tx.body);
+        if let Err(error) = self.ledger.transfer(sender, fees::FEE_POOL, fee) {
+            return refuse(error);
+        }
+        self.ledger
+            .use_nonce(sender, tx.nonce)
+            .expect("the number was just checked");
+        let voters: BTreeSet<Address> = self.validators(slot).into_iter().collect();
+        let network = self.params.network;
+        let result = match &tx.body {
+            Body::ProposeRuntime { code } => {
+                self.upgrades
+                    .propose(sender, code, self.runtime.version(), &voters, slot, network)
+            }
+            Body::ApproveRuntime { hash } => self.upgrades.approve(sender, *hash, &voters, slot),
+            _ => unreachable!("only governance bodies come here"),
+        };
+        let outcome = result.unwrap_or_else(|error| TxOutcome::Failed {
+            reason: error.to_string(),
+            gas_used: 0,
+        });
+        report(outcome, fee)
     }
 
     /// Whether an account without a seat may apply for one with this first
     /// key: it must go live at the start of an epoch, there must be room, and the
     /// account must hold the bond.
-    fn check_application(&self, verified: &Verified) -> Result<()> {
+    fn check_application(&self, slot: u64, verified: &Verified) -> Result<()> {
         self.seats.check_join(verified.activation_slot)?;
+        // A seat must start voting at the next epoch it can reach, not one
+        // far off: a bonded seat that never votes would still count toward
+        // MAX_SEATS (QW-01).
+        let latest = slot.saturating_add(SLOTS_PER_EPOCH + JOIN_SLACK);
+        if verified.activation_slot > latest {
+            return Err(Error::JoinTooLate {
+                first_slot: verified.activation_slot,
+                latest,
+            });
+        }
         let have = self.ledger.balance(verified.account);
         let need = self.params.seat_bond;
         if have < need {
@@ -517,7 +605,7 @@ impl Chain {
         let verified = self.votekeys.check(slot, bytes)?;
         let applying = !self.seats.holds(verified.account);
         if applying {
-            self.check_application(&verified)?;
+            self.check_application(slot, &verified)?;
         }
         // Everything was checked above, so neither step below can fail
         // halfway and leave a key without a bond.
@@ -576,9 +664,18 @@ impl Chain {
             Ok(sender) => sender,
             Err(error) => return rejected(None, error),
         };
+        if matches!(tx.body, Body::ProposeRuntime { .. } | Body::ApproveRuntime { .. }) {
+            return self.apply_governance(slot, sender, tx, kind);
+        }
+        // The node's own rules (a `Leave` needs a seat) come before the
+        // runtime sees anything, so a refusal costs nothing and moves no
+        // nonce.
+        if let Err(error) = self.precheck_rules(sender, &tx.body) {
+            return rejected(Some(sender), error);
+        }
         // The runtime checks the number and the fee, reserves the fee, runs
-        // the transfer (or asks the node to run the call, deploy, leave or
-        // vote), and refunds what was not used.
+        // the transfer (or asks the node to run the call, deploy or leave),
+        // and refunds what was not used.
         let body = tx.body.encode();
         let applied = self
             .runtime

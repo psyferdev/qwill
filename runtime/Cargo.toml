@@ -19,6 +19,10 @@ qwill-runtime-api = { path = "../crates/runtime-api" }
 # A second version used only by the upgrade tests: spec_version 2 and a
 # doubled base fee, so a test can see the swap happen.
 upgrade-test = []
+# Version 2 that works at slot 1 (the node's smoke test) and fails from slot 2.
+upgrade-test-broken = []
+# A working version 3, to replace the broken one.
+upgrade-test-v3 = []
 
 [workspace]
 

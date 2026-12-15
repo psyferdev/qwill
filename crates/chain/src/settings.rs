@@ -11,6 +11,9 @@
 /// announces it. The gap gives everyone time to learn the new key, and lets a
 /// validator keep signing with the old one until the switch.
 pub const MIN_ACTIVATION_DELAY: u64 = 6;
+/// Slots of slack past one epoch for a new seat's first key: it must go live
+/// at the next epoch start it can reach, so no seat sits bonded without voting.
+pub const JOIN_SLACK: u64 = 16;
 
 /// How many keys per account the chain remembers. The newest is the one in
 /// use (or about to be); older ones are kept so late votes near a switch can

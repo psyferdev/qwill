@@ -66,6 +66,10 @@ struct Held {
     vote: VoteKey<MemoryStore>,
     /// The chain slot this key's slot 0 corresponds to.
     first_slot: u64,
+    /// Whether the chain has accepted the announcement for this key. A key
+    /// is only switched to once it has (QW-02): switching to a key the chain
+    /// never registered makes every later vote invalid.
+    registered: bool,
 }
 
 pub struct Validator {
@@ -128,7 +132,11 @@ impl Validator {
                 height,
                 scheme,
                 identity,
-                key: Held { vote, first_slot },
+                key: Held {
+                    vote,
+                    first_slot,
+                    registered: true,
+                },
                 next: None,
                 seq: 1,
             },
@@ -141,14 +149,23 @@ impl Validator {
     /// whether a switch happened, and anything to put on-chain.
     pub fn maintain(&mut self, slot: u64) -> Result<(bool, Vec<Action>)> {
         let mut switched = false;
-        if self
-            .next
-            .as_ref()
-            .is_some_and(|next| next.first_slot <= slot)
-        {
-            // Replacing the key drops the old one, which wipes its secret.
-            self.key = self.next.take().expect("checked just above");
-            switched = true;
+        if let Some(next) = self.next.as_ref().filter(|next| next.first_slot <= slot) {
+            if next.registered {
+                // Replacing the key drops the old one, which wipes its secret.
+                self.key = self.next.take().expect("checked just above");
+                switched = true;
+            } else {
+                // Its time came and the chain never took the announcement:
+                // keep the current key and announce again below.
+                self.announcement_failed();
+            }
+        }
+
+        // Erase every leaf before this slot, voted on or not, so a stolen key
+        // can sign nothing in the past (QW-21).
+        if let Some(leaf) = slot.checked_sub(self.key.first_slot) {
+            let leaf = u32::try_from(leaf).unwrap_or(u32::MAX);
+            self.key.vote.advance_to(leaf).map_err(vote_error)?;
         }
 
         let mut actions = Vec::new();
@@ -191,7 +208,11 @@ impl Validator {
             first_slot,
             &public,
         )?;
-        self.next = Some(Held { vote, first_slot });
+        self.next = Some(Held {
+            vote,
+            first_slot,
+            registered: false,
+        });
         Ok(Action::Announce(bytes))
     }
 
@@ -202,6 +223,14 @@ impl Validator {
 
     pub fn behavior(&self) -> Behavior {
         self.behavior
+    }
+
+    /// The chain accepted the announcement for our next key: it may be
+    /// switched to when its first slot comes.
+    pub fn announcement_registered(&mut self) {
+        if let Some(next) = self.next.as_mut() {
+            next.registered = true;
+        }
     }
 
     /// The chain refused our announcement: forget the key, and the number we

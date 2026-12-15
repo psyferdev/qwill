@@ -78,12 +78,9 @@ pub mod nr {
     pub const LEAVE: u64 = 108;
     /// `()` → the network id (1 testnet, 2 mainnet).
     pub const NETWORK: u64 = 109;
-    /// `(code, len)`: the sender, a seat holder, proposes this runtime.
-    /// `a0` = 0 or 1 (refused).
-    pub const PROPOSE: u64 = 110;
-    /// `(hash)`: the sender, a seat holder, approves the proposal with this
-    /// 32-byte code hash. `a0` = 0 or 1 (refused).
-    pub const APPROVE: u64 = 111;
+    // 110 and 111 are retired: runtime upgrades are handled by the node
+    // alone, so a broken runtime can't block its own replacement. Never
+    // reuse them.
 }
 
 /// What the node asks the runtime to do: the first byte of its input.
@@ -129,10 +126,7 @@ pub mod outcome {
     pub const LEAVING: u8 = 5;
     /// A contract was deployed.
     pub const DEPLOYED: u8 = 6;
-    /// A runtime upgrade was proposed.
-    pub const PROPOSED: u8 = 7;
-    /// An approval of the open runtime proposal was counted.
-    pub const APPROVED: u8 = 8;
+    // 7 and 8 are retired with the governance calls above.
 }
 
 /// Transaction body kinds (`Body::encode` in the chain crate).

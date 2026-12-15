@@ -174,6 +174,32 @@ impl<S: StateStore> VoteKey<S> {
         Ok(signature)
     }
 
+    /// Erases every slot before `slot` without signing, and saves the new
+    /// state durably before returning.
+    ///
+    /// Call it as time passes (every slot, and at start-up with the chain's
+    /// current slot), so slots the key stayed silent for are gone too. A
+    /// stolen state can then sign nothing in the past, and a state restored
+    /// from an old backup is moved past every slot the chain has already seen
+    /// before it can sign one of them again. Asking for a slot at or before
+    /// the next usable one changes nothing; asking past the end erases all.
+    pub fn advance_to(&mut self, slot: u32) -> Result<()> {
+        let next = self.secret.next_slot;
+        let target = slot.min(self.capacity());
+        if target <= next {
+            return Ok(());
+        }
+        let mut seed = *self.secret.seed();
+        for leaf in next..target {
+            seed = evolve(&self.pk_seed, leaf, &seed);
+        }
+        let following = SecretState::from_parts(target, seed);
+        seed.zeroize();
+        self.store.save_secret(&following)?;
+        self.secret = following;
+        Ok(())
+    }
+
     pub fn public_key(&self) -> PublicKey {
         PublicKey::new(self.height(), self.pk_seed, self.tree.root())
     }
