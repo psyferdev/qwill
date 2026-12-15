@@ -454,6 +454,11 @@ function checkAddress(value: string, what: string): void {
 
 // ── Little-endian integers (`Put` in crates/chain/src/codec.rs) ─────────
 function le(value: bigint, bytes: number): Uint8Array {
+  // Never wrap: a negative or oversized value would encode a different,
+  // attacker-chosen number (QW-05).
+  if (value < 0n || value >= 1n << BigInt(bytes * 8)) {
+    throw new Error(`${value} does not fit in ${bytes * 8} unsigned bits`);
+  }
   const out = new Uint8Array(bytes);
   let rest = value;
   for (let i = 0; i < bytes; i += 1) {

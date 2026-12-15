@@ -88,9 +88,12 @@ function request(p: Pending): HTMLElement {
     h('h1', {}, s.title),
     site(p.origin),
     s.warning ? h('p', { class: 'warning' }, s.warning) : null,
-    s.coins.length
-      ? h('div', { class: 'paying' }, h('span', { class: 'muted' }, 'You send'), s.coins.map((c) => h('strong', {}, c.amount)))
-      : null,
+    h(
+      'div',
+      { class: 'paying' },
+      h('span', { class: 'muted' }, 'You send'),
+      s.coins.length ? s.coins.map((c) => h('strong', {}, c.amount)) : h('strong', {}, 'no coins'),
+    ),
     h(
       'dl',
       { class: 'details' },

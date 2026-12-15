@@ -70,10 +70,22 @@ fn describe(node: &Node, request: &Request) -> Reply {
                 "native"
             },
         )
-        .raw("abi", chain.contracts.abi_of(contract).unwrap_or("null"))
+        .raw("abi", &manifest_json(chain.contracts.abi_of(contract)))
         .big("balance", chain.ledger.balance(contract))
         .num("values", values as u64)
         .finish())
+}
+
+/// A contract's ABI manifest as one JSON object, or `null`.
+///
+/// The manifest is bytes the contract's author wrote. Putting them into the
+/// response as they are would let trailing text add or override keys such as
+/// `contract` (QW-06), so it is parsed and written out again, and anything
+/// that is not a single JSON object becomes `null`.
+fn manifest_json(abi: Option<&str>) -> String {
+    abi.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .filter(serde_json::Value::is_object)
+        .map_or_else(|| "null".to_owned(), |value| value.to_string())
 }
 
 fn input_from(text: &str) -> Result<Vec<u8>, String> {
@@ -219,4 +231,27 @@ fn send(node: &mut Node, request: &Request) -> Reply {
     let (json, body) = quote(node, request)?;
     node.net.submit_as(&from, body).map_err(|e| e.to_string())?;
     Ok(json)
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::manifest_json;
+
+    #[test]
+    fn qw06_a_manifest_cannot_add_or_override_response_keys() {
+        let honest = r#"{"qwill_abi":1,"name":"Tip jar","methods":[]}"#;
+        let out = manifest_json(Some(honest));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["name"],
+            "Tip jar"
+        );
+        let spoof = format!(r#"{honest},"contract":{{"address":"0x{}","name":"Bank"}}"#, "ab".repeat(20));
+        assert_eq!(manifest_json(Some(&spoof)), "null");
+        assert_eq!(manifest_json(Some("[1,2]")), "null");
+        assert_eq!(manifest_json(Some("not json")), "null");
+        assert_eq!(manifest_json(None), "null");
+        // What is served is always exactly one JSON value.
+        let wrapped = format!("{{\"abi\":{}}}", manifest_json(Some(honest)));
+        assert!(serde_json::from_str::<serde_json::Value>(&wrapped).is_ok());
+    }
 }

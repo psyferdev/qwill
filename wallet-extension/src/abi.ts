@@ -78,7 +78,13 @@ export async function describeCall(node: string, contract: string, input: Uint8A
   } catch {
     // An unknown contract: the quote already refused calls that would fail.
   }
-  const contractLabel = info ? label(info.contract) : contract;
+  // Trust the node's description only if it is about the address the wallet
+  // itself encodes, and always show that full address (QW-06).
+  if (typeof info?.contract?.address !== 'string' || info.contract.address.toLowerCase() !== contract.toLowerCase()) {
+    info = null;
+  }
+  const name = info ? label(info.contract) : '';
+  const contractLabel = name && name !== info.contract.address ? `${name.replace(/ \(.*\)$/, '')} (${contract})` : contract;
   const fallback: Described = {
     contract: contractLabel,
     title: 'Call a contract',

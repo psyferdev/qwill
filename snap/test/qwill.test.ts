@@ -147,3 +147,15 @@ test('a Media ADD call is laid out like crates/contracts/src/media.rs reads it',
   );
   assert.throws(() => mediaAddInput(cid.slice(1), 1n, 'image/png'), /36 bytes/);
 });
+
+test('QW-05: amounts that do not fit are refused, never wrapped', async () => {
+  const { encodeTransferBody } = await import('../src/qwill.ts');
+  const to = `0x${'11'.repeat(20)}`;
+  const body = (amount: bigint) =>
+    encodeTransferBody({ network: 'testnet', nonce: 0n, coin: 'native', to, amount } as never);
+  assert.throws(() => body(-1n), /does not fit/);
+  assert.throws(() => body(-(1n << 127n)), /does not fit/);
+  assert.throws(() => body(1n << 128n), /does not fit/);
+  assert.ok(body((1n << 128n) - 1n).length > 0);
+  assert.ok(body(1n).length > 0);
+});

@@ -257,22 +257,38 @@ function address(value: unknown, what: string): string {
   return value.toLowerCase();
 }
 
+const U64_MAX = (1n << 64n) - 1n;
+const U128_MAX = (1n << 128n) - 1n;
+
+/**
+ * A whole number in `min..=max`, given as a bigint, a safe integer or a
+ * string of decimal digits. Anything else is refused: `BigInt("")` is 0,
+ * `BigInt("0x..")` is hex and negatives wrap when encoded (QW-05).
+ */
+function integer(value: unknown, what: string, min: bigint, max: bigint): bigint {
+  let n: bigint;
+  if (typeof value === 'bigint') n = value;
+  else if (typeof value === 'number' && Number.isSafeInteger(value)) n = BigInt(value);
+  else if (typeof value === 'string' && /^[0-9]{1,40}$/.test(value)) n = BigInt(value);
+  else throw new Error(`${what} must be a whole number in smallest units, like "1500000"`);
+  if (n < min || n > max) throw new Error(`${what} must be between ${min} and ${max}`);
+  return n;
+}
+
 function coins(value: unknown): CoinAmount[] {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value) || value.length > 1) throw new Error('value is a list like [{amount: "1500000"}] (smallest units)');
   return value.map((v) => {
     if (!v) throw new Error('value is a list like [{amount: "1500000"}] (smallest units)');
     const coin = coinOf(v.coin);
-    const amount = BigInt(String(v.amount));
-    if (amount < 0n) throw new Error('amounts are not negative');
+    const amount = integer(v.amount, 'amount', 0n, U128_MAX);
     return { coin, amount };
   });
 }
 
 function coinLines(value: CoinAmount[]): Summary['coins'] {
-  return value
-    .filter((v) => v.amount > 0n)
-    .map((v) => ({ coin: v.coin, amount: `${formatAmount(v.amount, COINS[v.coin].decimals)} ${COINS[v.coin].symbol}` }));
+  // Every amount is shown, zero included: nothing that is signed is hidden.
+  return value.map((v) => ({ coin: v.coin, amount: `${formatAmount(v.amount, COINS[v.coin].decimals)} ${COINS[v.coin].symbol}` }));
 }
 
 /** An amount of the native coin, as people write it: "0.001 QWL". */
@@ -285,7 +301,7 @@ async function prepare(params: any, from: string): Promise<Prepared> {
     case 'transfer': {
       const to = address(params.to, 'to');
       const coin = coinOf(params.coin);
-      const amount = BigInt(String(params.amount));
+      const amount = integer(params.amount, 'amount', 1n, U128_MAX);
       const body = encodeTransferBody({ network: info.network, nonce: 0n, coin, to, amount });
       return {
         body,
@@ -329,8 +345,8 @@ async function prepare(params: any, from: string): Promise<Prepared> {
     case 'deploy': {
       const code = hexInput(params.code, 'code');
       const init = params.init ? hexInput(params.init, 'init') : new Uint8Array();
-      const salt = BigInt(String(params.salt ?? 0));
-      const gas = BigInt(String(params.gas ?? 1_000_000));
+      const salt = integer(params.salt ?? 0, 'salt', 0n, U64_MAX);
+      const gas = integer(params.gas ?? 1_000_000, 'gas', 1n, U64_MAX);
       const body = encodeDeployBody(salt, gas, code, init);
       const fee = 1_000n + gas * 10n + BigInt(code.length) * 10n;
       return {
