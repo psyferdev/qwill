@@ -18,6 +18,16 @@ pub const MAX_PROGRAM_LEN: usize = 256 * 1024;
 pub const MAX_MEMORY_BYTES: usize = 4 * 1024 * 1024;
 /// Longest call data, in bytes.
 pub const MAX_INPUT_LEN: usize = 4096;
+
+// ── Gas for starting a machine ──────────────────────────────────────────
+/// Gas every run of a VM contract pays before it starts, for zeroing its
+/// `MAX_MEMORY_BYTES` address space. Measured at about 180 µs, which is
+/// what 25,000 gas of plain instructions takes (QW-08). Without it a
+/// contract could call another thousands of times per transaction for
+/// almost nothing.
+pub const MACHINE_GAS: u64 = 25_000;
+/// And per started KiB of the contract's ELF, for copying its segments in.
+pub const MACHINE_GAS_PER_KIB: u64 = 10;
 /// Longest return value, in bytes.
 pub const MAX_OUTPUT_LEN: usize = 1024;
 /// Longest storage key, in bytes. Keys are built from short labels and

@@ -114,6 +114,8 @@ pub enum Error {
     Unsupported,
     /// Coins were sent to a method that does not take them.
     NotPayable,
+    /// The transaction already kept `MAX_EVENTS_PER_TX` events.
+    TooManyEvents,
 }
 
 impl Error {
@@ -151,6 +153,7 @@ impl Error {
             Self::ContractExists => 29,
             Self::Unsupported => 30,
             Self::NotPayable => 31,
+            Self::TooManyEvents => 32,
         }
     }
 
@@ -188,6 +191,7 @@ impl Error {
             29 => "contract exists",
             30 => "unsupported",
             31 => "not payable",
+            32 => "too many events",
             _ => "unknown error",
         }
     }

@@ -42,7 +42,7 @@
 //!   events and coin moves fail with `ReadOnly`.
 
 use crate::error::{Error, Result};
-use crate::event::{Event, MAX_LOG_DATA, MAX_TOPICS};
+use crate::event::{Event, MAX_EVENTS_PER_TX, MAX_LOG_DATA, MAX_TOPICS};
 use crate::gas;
 use crate::key::key;
 use crate::types::{Address, Amount, MAX_VALUE_LEN};
@@ -338,9 +338,17 @@ impl<'a> Context<'a> {
     }
 
     // ── Events ──────────────────────────────────────────────────────────
+    ///
+    /// Every event pays for its encoded bytes, whoever emits it (a native
+    /// contract, `log`, or a VM contract's `EMIT`), and a transaction keeps
+    /// at most `MAX_EVENTS_PER_TX` (QW-09).
     pub fn emit(&mut self, event: Event) -> Result<()> {
         self.writable()?;
-        self.consume_gas(gas::EVENT)?;
+        let bytes = event.encode().len() as u64;
+        self.consume_gas(gas::EVENT.saturating_add(gas::WRITE_PER_BYTE.saturating_mul(bytes)))?;
+        if self.events_so_far() >= MAX_EVENTS_PER_TX {
+            return Err(Error::TooManyEvents);
+        }
         self.emit_raw(event);
         Ok(())
     }
@@ -351,7 +359,7 @@ impl<'a> Context<'a> {
         if topics.len() > MAX_TOPICS || data.len() > MAX_LOG_DATA {
             return Err(Error::BadInput);
         }
-        self.consume_gas(gas::WRITE_PER_BYTE * (32 * topics.len() + data.len()) as u64)?;
+        // `emit` charges for the bytes.
         self.emit(Event::Log {
             topics: topics.to_vec(),
             data: data.to_vec(),

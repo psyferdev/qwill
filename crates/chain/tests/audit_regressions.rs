@@ -19,7 +19,8 @@ fn testnet(n: usize, height: u8) -> (Chain, Vec<Validator>) {
     let mut start = Genesis::new(Network::Testnet);
     let mut validators = Vec::new();
     for (i, name) in NAMES.iter().take(n).enumerate() {
-        let (v, first) = Validator::new(name, &[i as u8 + 1; 32], height, Behavior::Steady).unwrap();
+        let (v, first) =
+            Validator::new(name, &[i as u8 + 1; 32], height, Behavior::Steady).unwrap();
         start.founders.push(first);
         start.allocations.push(Allocation {
             label: "spare".into(),
@@ -73,7 +74,11 @@ fn qw01_a_seat_cannot_wait_far_ahead_without_voting() {
     let (phantom, announcement) = Validator::new_joining("phantom", &[200; 32], 4, far).unwrap();
     fund(&mut chain, &mut vs, phantom.address, 1_000_000_000);
     let err = chain
-        .admit(chain.next_slot(), &Tx::Announce(announcement.clone()), &mut Default::default())
+        .admit(
+            chain.next_slot(),
+            &Tx::Announce(announcement.clone()),
+            &mut Default::default(),
+        )
         .unwrap_err();
     assert!(matches!(err, Error::JoinTooLate { .. }), "{err}");
     // Included by a proposer anyway, it opens no seat.
@@ -83,7 +88,11 @@ fn qw01_a_seat_cannot_wait_far_ahead_without_voting() {
     let (joiner, next) = Validator::new_joining("joiner", &[201; 32], 4, SLOTS_PER_EPOCH).unwrap();
     fund(&mut chain, &mut vs, joiner.address, 1_000_000_000);
     chain
-        .admit(chain.next_slot(), &Tx::Announce(next.clone()), &mut Default::default())
+        .admit(
+            chain.next_slot(),
+            &Tx::Announce(next.clone()),
+            &mut Default::default(),
+        )
         .expect("a seat starting at the next epoch is fine");
 }
 
@@ -96,9 +105,15 @@ fn qw01_only_live_validators_vote_on_upgrades() {
     fund(&mut chain, &mut vs, waiting.address, 1_000_000_000);
     run_block(&mut chain, &mut vs, vec![Tx::Announce(announcement)]);
     assert!(chain.seats.holds(waiting.address));
-    assert!(!chain.validators(chain.next_slot()).contains(&waiting.address));
+    assert!(!chain
+        .validators(chain.next_slot())
+        .contains(&waiting.address));
 
-    let propose = signed(&mut waiting, &chain, Body::ProposeRuntime { code: V2.to_vec() });
+    let propose = signed(
+        &mut waiting,
+        &chain,
+        Body::ProposeRuntime { code: V2.to_vec() },
+    );
     assert!(matches!(
         chain.admit(chain.next_slot(), &propose, &mut Default::default()),
         Err(Error::UpgradeRefused(_))
@@ -108,10 +123,21 @@ fn qw01_only_live_validators_vote_on_upgrades() {
     assert_eq!(done.txs[0].fee, 0);
 
     // The needed count is over the 4 live validators, not the 5 seats.
-    let tx = signed(&mut vs[0], &chain, Body::ProposeRuntime { code: V2.to_vec() });
+    let tx = signed(
+        &mut vs[0],
+        &chain,
+        Body::ProposeRuntime { code: V2.to_vec() },
+    );
     let done = run_block(&mut chain, &mut vs, vec![tx]);
     assert!(
-        matches!(done.txs[0].outcome, TxOutcome::Proposed { approvals: 1, needed: 3, .. }),
+        matches!(
+            done.txs[0].outcome,
+            TxOutcome::Proposed {
+                approvals: 1,
+                needed: 3,
+                ..
+            }
+        ),
         "{:?}",
         done.txs[0].outcome
     );
@@ -128,7 +154,11 @@ fn qw03_a_runtime_that_fails_its_smoke_test_is_refused() {
     for b in &mut broken_now[n / 2..n / 2 + 64] {
         *b = 0;
     }
-    let tx = signed(&mut vs[0], &chain, Body::ProposeRuntime { code: broken_now });
+    let tx = signed(
+        &mut vs[0],
+        &chain,
+        Body::ProposeRuntime { code: broken_now },
+    );
     let done = run_block(&mut chain, &mut vs, vec![tx]);
     match &done.txs[0].outcome {
         TxOutcome::Failed { reason, .. } => assert!(reason.contains("runtime"), "{reason}"),
@@ -143,7 +173,13 @@ fn qw03_a_broken_runtime_can_still_be_replaced() {
     // once live. Governance used to pass through the runtime, so it could
     // never be replaced. Now the node handles it alone.
     let (mut chain, mut vs) = testnet(1, 14);
-    let tx = signed(&mut vs[0], &chain, Body::ProposeRuntime { code: BROKEN.to_vec() });
+    let tx = signed(
+        &mut vs[0],
+        &chain,
+        Body::ProposeRuntime {
+            code: BROKEN.to_vec(),
+        },
+    );
     let done = run_block(&mut chain, &mut vs, vec![tx]);
     let at = match done.txs[0].outcome {
         TxOutcome::Proposed {
@@ -171,7 +207,11 @@ fn qw03_a_broken_runtime_can_still_be_replaced() {
     assert!(matches!(done.txs[0].outcome, TxOutcome::Rejected { .. }));
 
     // Still, the sole validator replaces it.
-    let tx = signed(&mut vs[0], &chain, Body::ProposeRuntime { code: V3.to_vec() });
+    let tx = signed(
+        &mut vs[0],
+        &chain,
+        Body::ProposeRuntime { code: V3.to_vec() },
+    );
     let done = run_block(&mut chain, &mut vs, vec![tx]);
     let at = match done.txs[0].outcome {
         TxOutcome::Proposed {
@@ -232,5 +272,9 @@ fn qw02_a_gas_flood_during_rotation_no_longer_halts_the_chain() {
     }
     assert!(finalized >= 95, "only {finalized} of 100 slots were final");
     let next = net.chain().next_slot();
-    assert_eq!(net.chain().validators(next).len(), 4, "every validator still has a live key");
+    assert_eq!(
+        net.chain().validators(next).len(),
+        4,
+        "every validator still has a live key"
+    );
 }

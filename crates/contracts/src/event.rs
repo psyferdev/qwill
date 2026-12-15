@@ -37,6 +37,8 @@ const LOG: u8 = 11;
 pub const MAX_TOPICS: usize = 4;
 /// Most bytes of data on one `Log`.
 pub const MAX_LOG_DATA: usize = 768;
+/// The most events one transaction can keep, across all its calls.
+pub const MAX_EVENTS_PER_TX: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {

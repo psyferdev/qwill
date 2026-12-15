@@ -29,11 +29,17 @@ use crate::hex;
 use qwill_chain::{fee_cap, Body, Coin, MAX_TX_GAS};
 use qwill_contracts::{Address, Amount, Asset, MAX_VALUE_ITEMS};
 
+/// Gas for a read-only call (`/api/contract/read`): enough for any view,
+/// far less than a transaction may use.
+const READ_GAS: u64 = qwill_contracts::gas::VIEW_LIMIT;
+
 pub fn handle(node: &mut Node, request: &Request) -> Option<Reply> {
     Some(match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/api/contract") => describe(node, request),
-        ("POST", "/api/contract/read") => read(node, request),
-        ("POST", "/api/contract/quote") => quote(node, request).map(|(json, _)| json),
+        ("POST", "/api/contract/read") => metered(node, request, read),
+        ("POST", "/api/contract/quote") => metered(node, request, |node, request| {
+            quote(node, request).map(|(json, _)| json)
+        }),
         ("POST", "/api/contract/send") => send(node, request),
         ("GET", "/api/logs") => node.explorer_logs(request),
         _ => return None,
@@ -74,6 +80,29 @@ fn describe(node: &Node, request: &Request) -> Reply {
         .big("balance", chain.ledger.balance(contract))
         .num("values", values as u64)
         .finish())
+}
+
+/// Runs a free dry run within the asking visitor's gas budget (QW-08).
+fn metered(
+    node: &mut Node,
+    request: &Request,
+    run: impl FnOnce(&Node, &Request) -> Reply,
+) -> Reply {
+    let who = node.dry_run_gate(request.client)?;
+    let before = DRY_RUN_GAS.with(std::cell::Cell::take);
+    let reply = run(node, request);
+    let used = DRY_RUN_GAS.with(|g| g.replace(before));
+    node.dry_run_used(who, used);
+    reply
+}
+
+thread_local! {
+    /// Gas the dry runs of the current request used (see `metered`).
+    static DRY_RUN_GAS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn note_dry_run(gas: u64) {
+    DRY_RUN_GAS.with(|g| g.set(g.get().saturating_add(gas)));
 }
 
 /// A contract's ABI manifest as one JSON object, or `null`.
@@ -145,10 +174,11 @@ fn read(node: &Node, request: &Request) -> Reply {
             from,
             &[],
             chain.next_slot(),
-            MAX_TX_GAS,
+            READ_GAS,
             &input,
         )
         .map_err(|e| e.to_string())?;
+    note_dry_run(outcome.gas_used);
     let mut obj = Obj::new()
         .num("gas", outcome.gas_used)
         .num("events", outcome.events.len() as u64);
@@ -181,6 +211,7 @@ fn quote(node: &Node, request: &Request) -> Result<(String, Body), String> {
             &input,
         )
         .map_err(|e| e.to_string())?;
+    note_dry_run(outcome.gas_used);
     if let Err(error) = outcome.result {
         return Err(format!(
             "the call would fail: {}",
@@ -245,7 +276,10 @@ mod manifest_tests {
             serde_json::from_str::<serde_json::Value>(&out).unwrap()["name"],
             "Tip jar"
         );
-        let spoof = format!(r#"{honest},"contract":{{"address":"0x{}","name":"Bank"}}"#, "ab".repeat(20));
+        let spoof = format!(
+            r#"{honest},"contract":{{"address":"0x{}","name":"Bank"}}"#,
+            "ab".repeat(20)
+        );
         assert_eq!(manifest_json(Some(&spoof)), "null");
         assert_eq!(manifest_json(Some("[1,2]")), "null");
         assert_eq!(manifest_json(Some("not json")), "null");

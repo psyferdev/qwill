@@ -31,7 +31,10 @@ fn qw04_a_restored_backup_cannot_sign_a_slot_the_chain_has_passed() {
     key.advance_to(4).unwrap();
     assert!(matches!(
         key.sign(3, b"block B"),
-        Err(Error::SlotAlreadyUsed { requested: 3, next: 4 })
+        Err(Error::SlotAlreadyUsed {
+            requested: 3,
+            next: 4
+        })
     ));
     // And the move is saved: a restart does not undo it.
     drop(key);
@@ -50,7 +53,10 @@ fn qw04_a_key_copied_to_another_machine_refuses_to_load() {
     VoteKey::generate(4, FileStore::with_machine_id(&dir, b"host-a").unwrap()).unwrap();
     let elsewhere = FileStore::with_machine_id(&dir, b"host-b").unwrap();
     assert!(matches!(elsewhere.load(), Err(Error::KeyMoved)));
-    assert!(FileStore::with_machine_id(&dir, b"host-a").unwrap().load().is_ok());
+    assert!(FileStore::with_machine_id(&dir, b"host-a")
+        .unwrap()
+        .load()
+        .is_ok());
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -60,7 +66,10 @@ fn qw04_a_key_saved_before_machine_binding_is_adopted_once() {
     VoteKey::generate(4, FileStore::with_machine_id(&dir, b"host-a").unwrap()).unwrap();
     fs::remove_file(dir.join("host.id")).unwrap();
     // First load on a machine ties it there; another machine is then refused.
-    assert!(FileStore::with_machine_id(&dir, b"host-a").unwrap().load().is_ok());
+    assert!(FileStore::with_machine_id(&dir, b"host-a")
+        .unwrap()
+        .load()
+        .is_ok());
     assert!(matches!(
         FileStore::with_machine_id(&dir, b"host-b").unwrap().load(),
         Err(Error::KeyMoved)
@@ -106,4 +115,3 @@ fn qw21_advance_to_never_moves_back_and_stops_at_the_end() {
     );
     assert!(resumed.is_ok());
 }
-

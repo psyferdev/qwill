@@ -167,7 +167,7 @@ pub use context::Context;
 #[cfg(guest)]
 pub use context::{run, sys, Asset, CodeHash, HashKind};
 pub use error::{Error, Result};
-pub use event::{Event, MAX_LOG_DATA, MAX_TOPICS};
+pub use event::{Event, MAX_EVENTS_PER_TX, MAX_LOG_DATA, MAX_TOPICS};
 pub use key::key;
 pub use managed_token::{method, ManagedToken, DECIMALS, MINTER, NAME, PAUSER, SYMBOL};
 #[cfg(not(guest))]

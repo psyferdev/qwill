@@ -369,7 +369,11 @@ fn a_leave_is_refused_unless_the_sender_can_actually_leave() {
         .sign_tx(Network::Testnet, chain.ledger.nonce(me), Body::Leave)
         .unwrap();
     assert!(matches!(
-        chain.admit(chain.next_slot(), &Tx::Signed(founder_leave), &mut Default::default()),
+        chain.admit(
+            chain.next_slot(),
+            &Tx::Signed(founder_leave),
+            &mut Default::default()
+        ),
         Err(Error::TooFewSeats(_))
     ));
 }

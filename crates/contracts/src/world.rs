@@ -296,6 +296,11 @@ impl Journal {
         self.events.push((contract, event));
     }
 
+    /// Events this transaction has kept so far.
+    fn event_count(&self) -> usize {
+        self.events.len()
+    }
+
     /// The contracts running right now, outermost first.
     pub fn stack(&self) -> &[Address] {
         &self.stack
@@ -481,5 +486,9 @@ impl Context<'_> {
     pub(crate) fn emit_raw(&mut self, event: Event) {
         let me = self.me();
         self.journal_mut().emit(me, event);
+    }
+
+    pub(crate) fn events_so_far(&mut self) -> usize {
+        self.journal_mut().event_count()
     }
 }

@@ -21,7 +21,10 @@
 //!   the host itself raised (like `ValueTooLarge`) as that error.
 
 use crate::host::Host;
-use crate::settings::{INSTRUCTION_COSTS, MAX_INPUT_LEN, MAX_MEMORY_BYTES, MAX_PROGRAM_LEN};
+use crate::settings::{
+    INSTRUCTION_COSTS, MACHINE_GAS, MACHINE_GAS_PER_KIB, MAX_INPUT_LEN, MAX_MEMORY_BYTES,
+    MAX_PROGRAM_LEN,
+};
 use qwill_contracts::{Address, Context, Error, Outcome, State};
 use qwill_rv::{Config, Machine, Trap};
 use std::fmt;
@@ -129,6 +132,9 @@ impl Program {
         if input.len() > MAX_INPUT_LEN {
             return Err(Error::BadInput);
         }
+        // Pay for the fresh machine before making it (QW-08).
+        let kib = (self.elf.len() as u64).div_ceil(1024);
+        ctx.consume_gas(MACHINE_GAS + MACHINE_GAS_PER_KIB * kib)?;
         // Checked by `Vm::load`; failing here would mean the bytes changed.
         let mut machine = Machine::load(&self.elf, &self.config).map_err(|_| Error::Trap)?;
         let mut host = Host::new(ctx, input);

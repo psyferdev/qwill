@@ -32,6 +32,11 @@ use std::collections::VecDeque;
 /// Slots kept in memory, and the most the page can ask for.
 /// Public nodes: minutes between faucet taps from one visitor.
 const FAUCET_IP_MINUTES: u64 = 30;
+/// Public nodes: gas one visitor's free dry runs (`/api/contract/read` and
+/// `quote`) may use per minute. They run on the thread that plays slots, so
+/// without a budget one client could keep the node from producing blocks
+/// (QW-08). Ten full-size quotes a minute.
+const DRY_RUN_GAS_PER_MINUTE: u64 = 50_000_000;
 const HISTORY: usize = 300;
 /// Slots sent in each snapshot (enough for a chart, small enough to be quick).
 const SNAPSHOT_SLOTS: usize = 120;
@@ -64,6 +69,8 @@ pub struct Node {
     pub(super) previews: std::collections::HashMap<String, super::spaces::Preview>,
     /// Public nodes: when each visitor last used the faucet.
     faucet_visits: std::collections::HashMap<std::net::IpAddr, std::time::Instant>,
+    /// Public nodes: each visitor's dry-run gas in the current minute.
+    dry_runs: std::collections::HashMap<std::net::IpAddr, (std::time::Instant, u64)>,
 }
 
 impl Node {
@@ -91,6 +98,7 @@ impl Node {
             outbox: Vec::new(),
             store: None,
             faucet_visits: std::collections::HashMap::new(),
+            dry_runs: std::collections::HashMap::new(),
             previews: std::collections::HashMap::new(),
         }
     }
@@ -102,7 +110,7 @@ impl Node {
         &mut self,
         client: Option<std::net::IpAddr>,
     ) -> Result<std::net::IpAddr, String> {
-        let who = client.ok_or("the faucet cannot tell who is asking")?;
+        let who = visitor(client.ok_or("the faucet cannot tell who is asking")?);
         let wait = std::time::Duration::from_secs(FAUCET_IP_MINUTES * 60);
         let now = std::time::Instant::now();
         self.faucet_visits
@@ -121,6 +129,42 @@ impl Node {
 
     pub(super) fn faucet_used(&mut self, who: std::net::IpAddr) {
         self.faucet_visits.insert(who, std::time::Instant::now());
+    }
+
+    /// On a public node, whether this visitor may run another free dry run.
+    /// `Ok(None)` on a private node, where nothing is counted.
+    pub(super) fn dry_run_gate(
+        &mut self,
+        client: Option<std::net::IpAddr>,
+    ) -> Result<Option<std::net::IpAddr>, String> {
+        if !super::http::access().public {
+            return Ok(None);
+        }
+        let who = visitor(client.ok_or("the node cannot tell who is asking")?);
+        let now = std::time::Instant::now();
+        let minute = std::time::Duration::from_secs(60);
+        self.dry_runs
+            .retain(|_, (since, _)| now.duration_since(*since) < minute);
+        if let Some((since, spent)) = self.dry_runs.get(&who) {
+            if *spent >= DRY_RUN_GAS_PER_MINUTE {
+                let left = minute.saturating_sub(now.duration_since(*since)).as_secs() + 1;
+                return Err(format!(
+                    "too many simulated calls from you; try again in {left} s"
+                ));
+            }
+        }
+        Ok(Some(who))
+    }
+
+    /// Counts a dry run's gas against its visitor (see `dry_run_gate`).
+    pub(super) fn dry_run_used(&mut self, who: Option<std::net::IpAddr>, gas: u64) {
+        if let Some(who) = who {
+            let entry = self
+                .dry_runs
+                .entry(who)
+                .or_insert_with(|| (std::time::Instant::now(), 0));
+            entry.1 = entry.1.saturating_add(gas);
+        }
     }
 
     /// Whether the node should keep playing slots by itself.
@@ -564,4 +608,40 @@ fn params_json(chain: &Chain, now: u64) -> String {
         .big("faucet_amount", FAUCET_AMOUNT)
         .num("faucet_cooldown", FAUCET_COOLDOWN_SLOTS)
         .finish()
+}
+
+/// Who a request counts as, for per-visitor limits: an IPv4 address, or an
+/// IPv6 /64 (one home or server gets a whole /64, so counting single IPv6
+/// addresses would let one visitor count as billions; QW-17).
+pub(super) fn visitor(ip: std::net::IpAddr) -> std::net::IpAddr {
+    use std::net::{IpAddr, Ipv6Addr};
+    match ip {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => {
+                let s = v6.segments();
+                IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+            }
+        },
+    }
+}
+
+#[cfg(test)]
+mod visitor_tests {
+    use super::visitor;
+
+    #[test]
+    fn qw17_an_ipv6_slash_64_counts_as_one_visitor() {
+        let a: std::net::IpAddr = "2001:db8:1:2:aaaa::1".parse().unwrap();
+        let b: std::net::IpAddr = "2001:db8:1:2:bbbb::9".parse().unwrap();
+        let c: std::net::IpAddr = "2001:db8:1:3::1".parse().unwrap();
+        assert_eq!(visitor(a), visitor(b));
+        assert_ne!(visitor(a), visitor(c));
+        let mapped: std::net::IpAddr = "::ffff:192.0.2.7".parse().unwrap();
+        assert_eq!(
+            visitor(mapped),
+            "192.0.2.7".parse::<std::net::IpAddr>().unwrap()
+        );
+    }
 }

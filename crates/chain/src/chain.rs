@@ -44,8 +44,9 @@ use crate::rewards::Utility;
 use crate::runtime::{status_error, Applied, Runtime, Upgrades, World};
 use crate::seats::Seats;
 use crate::settings::{
-    BLOCK_GAS_LIMIT, MAINNET_SUPPLY, MAX_SEATS, MAX_TXS_PER_BLOCK, MIN_SEATS, POINTS_PER_TX,
-    POINTS_PROPOSE, POINTS_VOTE, QUORUM_DEN, QUORUM_NUM, JOIN_SLACK, SLOTS_PER_EPOCH};
+    BLOCK_GAS_LIMIT, JOIN_SLACK, MAINNET_SUPPLY, MAX_SEATS, MAX_TXS_PER_BLOCK, MIN_SEATS,
+    POINTS_PER_TX, POINTS_PROPOSE, POINTS_VOTE, QUORUM_DEN, QUORUM_NUM, SLOTS_PER_EPOCH,
+};
 use crate::tx::{Body, SignedTx, Tx};
 use crate::votekeys::{Accepted, VoteKeys};
 use qwill_contracts::Address;
@@ -227,7 +228,10 @@ impl Chain {
     /// The most `body` can cost under the runtime in force.
     pub fn fee_cap(&self, body: &Body) -> Result<u128> {
         // Governance is priced by the node, not the runtime (QW-03).
-        if matches!(body, Body::ProposeRuntime { .. } | Body::ApproveRuntime { .. }) {
+        if matches!(
+            body,
+            Body::ProposeRuntime { .. } | Body::ApproveRuntime { .. }
+        ) {
             return Ok(fees::cap(body));
         }
         self.runtime
@@ -321,7 +325,13 @@ impl Chain {
     /// (fixed by the node, paid into the fee pool even if the vote is
     /// refused), then the vote. A runtime, broken or hostile, has no say in
     /// its own replacement.
-    fn apply_governance(&mut self, slot: u64, sender: Address, tx: &SignedTx, kind: TxKind) -> TxReport {
+    fn apply_governance(
+        &mut self,
+        slot: u64,
+        sender: Address,
+        tx: &SignedTx,
+        kind: TxKind,
+    ) -> TxReport {
         let report = |outcome, fee| TxReport {
             id: Hash::default(),
             sender: Some(sender),
@@ -329,13 +339,23 @@ impl Chain {
             outcome,
             fee,
         };
-        let refuse = |error: Error| report(TxOutcome::Rejected { reason: error.to_string() }, 0);
+        let refuse = |error: Error| {
+            report(
+                TxOutcome::Rejected {
+                    reason: error.to_string(),
+                },
+                0,
+            )
+        };
         if let Err(error) = self.precheck(slot, sender, &tx.body) {
             return refuse(error);
         }
         let expected = self.ledger.nonce(sender);
         if tx.nonce != expected {
-            return refuse(Error::BadNonce { expected, got: tx.nonce });
+            return refuse(Error::BadNonce {
+                expected,
+                got: tx.nonce,
+            });
         }
         let fee = fees::cap(&tx.body);
         if let Err(error) = self.ledger.transfer(sender, fees::FEE_POOL, fee) {
@@ -664,7 +684,10 @@ impl Chain {
             Ok(sender) => sender,
             Err(error) => return rejected(None, error),
         };
-        if matches!(tx.body, Body::ProposeRuntime { .. } | Body::ApproveRuntime { .. }) {
+        if matches!(
+            tx.body,
+            Body::ProposeRuntime { .. } | Body::ApproveRuntime { .. }
+        ) {
             return self.apply_governance(slot, sender, tx, kind);
         }
         // The node's own rules (a `Leave` needs a seat) come before the

@@ -61,5 +61,6 @@ mod settings;
 pub use abi::{abi_of, section, ABI_SECTION, MAX_ABI_LEN};
 pub use program::{LoadError, Program, Vm};
 pub use settings::{
-    INSTRUCTION_COSTS, MAX_INPUT_LEN, MAX_MEMORY_BYTES, MAX_OUTPUT_LEN, MAX_PROGRAM_LEN,
+    INSTRUCTION_COSTS, MACHINE_GAS, MACHINE_GAS_PER_KIB, MAX_INPUT_LEN, MAX_MEMORY_BYTES,
+    MAX_OUTPUT_LEN, MAX_PROGRAM_LEN,
 };

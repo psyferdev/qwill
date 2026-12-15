@@ -127,7 +127,9 @@ impl Runtime {
         };
         let (alice, bob) = (Address([0xA1; 20]), Address([0xB0; 20]));
         let mut ledger = Ledger::default();
-        ledger.mint(alice, 1_000_000_000).map_err(|e| fail("setup", e.to_string()))?;
+        ledger
+            .mint(alice, 1_000_000_000)
+            .map_err(|e| fail("setup", e.to_string()))?;
         let transfer = crate::tx::Body::Transfer {
             coin: crate::ledger::Coin::Native,
             to: bob,
@@ -153,7 +155,10 @@ impl Runtime {
         match self.apply(world, 0, &transfer) {
             Applied::Ran { applied, .. } if applied.outcome == api::outcome::MOVED => {}
             Applied::Ran { applied, .. } => {
-                return Err(fail("APPLY", format!("a plain transfer came back as outcome {}", applied.outcome)))
+                return Err(fail(
+                    "APPLY",
+                    format!("a plain transfer came back as outcome {}", applied.outcome),
+                ))
             }
             Applied::Crashed { reason, .. } => return Err(fail("APPLY", reason)),
         }
