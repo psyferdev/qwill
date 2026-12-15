@@ -13,4 +13,6 @@ cargo build --release --features upgrade-test-broken --target-dir target/broken
 cp target/broken/riscv64im-unknown-none-elf/release/qwill-runtime ../crates/chain/tests/fixtures/runtime-broken.elf
 cargo build --release --features upgrade-test-v3 --target-dir target/v3
 cp target/v3/riscv64im-unknown-none-elf/release/qwill-runtime ../crates/chain/tests/fixtures/runtime-v3.elf
+cargo build --release --features upgrade-test-hog --target-dir target/hog
+cp target/hog/riscv64im-unknown-none-elf/release/qwill-runtime ../crates/chain/tests/fixtures/runtime-hog.elf
 ls -l "$out/qwill-runtime.elf" ../crates/chain/tests/fixtures/runtime-*.elf

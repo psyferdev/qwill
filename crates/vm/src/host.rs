@@ -184,7 +184,14 @@ impl Host<'_, '_> {
                 cx.set_ret(status);
             }
             nr::RETURN_LEN => cx.set_ret(self.returned.len() as u64),
-            nr::RETURN_READ => write(cx, a(0), &self.returned)?,
+            nr::RETURN_READ => {
+                // Each copy pays for its bytes: the callee's return value can
+                // be 128 KiB, read again and again (QW-14).
+                let words = (self.returned.len() as u64).div_ceil(32);
+                self.ctx
+                    .consume_gas(qwill_contracts::gas::COPY_PER_WORD * words)?;
+                write(cx, a(0), &self.returned)?;
+            }
             nr::DEPLOY => {
                 let args = DeployArgs::from_bytes(&read_array(cx, a(0))?);
                 if args.init_len > MAX_INPUT_LEN as u64 {

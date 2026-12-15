@@ -43,7 +43,12 @@ pub const STACK_SIZE: u64 = 64 * 1024;
 pub const STACK_GUARD: u64 = 4096;
 /// Most instructions one runtime call may run. A runtime that needs more is
 /// broken; the node treats running out as a failed call.
-pub const GAS_LIMIT: u64 = 50_000_000;
+///
+/// The real runtime's heaviest call (`END_BLOCK`) uses under 20,000 with a
+/// few seats, and grows with the seats it pays. 2M leaves room for 100 seats
+/// many times over, while 65 calls a block stay well inside a slot (QW-15;
+/// it was 50M, about 36 s of work per block).
+pub const GAS_LIMIT: u64 = 2_000_000;
 
 /// The `ecall`s the node answers. `a7` is the number, `a0..a6` the
 /// arguments, `a0` (and for some `a1`) the result. Addresses are 20 bytes and

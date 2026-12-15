@@ -23,6 +23,8 @@ upgrade-test = []
 upgrade-test-broken = []
 # A working version 3, to replace the broken one.
 upgrade-test-v3 = []
+# A hostile version 2 that tries to create 100,000 accounts per APPLY.
+upgrade-test-hog = []
 
 [workspace]
 

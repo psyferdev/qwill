@@ -42,5 +42,8 @@ pub const DEPLOY: u64 = 20_000;
 pub const HASH: u64 = 30;
 /// ...plus this much per 32 bytes hashed.
 pub const HASH_PER_WORD: u64 = 6;
+/// Copying bytes the host already holds into a contract (a VM contract
+/// reading what its last call returned): this much per 32 bytes (QW-14).
+pub const COPY_PER_WORD: u64 = 3;
 /// Checking one post-quantum signature (ML-DSA). It is real work.
 pub const VERIFY: u64 = 50_000;

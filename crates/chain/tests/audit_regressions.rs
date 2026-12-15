@@ -9,6 +9,7 @@ use qwill_chain::{
 
 const V2: &[u8] = include_bytes!("fixtures/runtime-v2.elf");
 const BROKEN: &[u8] = include_bytes!("fixtures/runtime-broken.elf");
+const HOG: &[u8] = include_bytes!("fixtures/runtime-hog.elf");
 const V3: &[u8] = include_bytes!("fixtures/runtime-v3.elf");
 
 const NAMES: [&str; 4] = ["alice", "bob", "carol", "dave"];
@@ -277,4 +278,25 @@ fn qw02_a_gas_flood_during_rotation_no_longer_halts_the_chain() {
         4,
         "every validator still has a live key"
     );
+}
+
+#[test]
+fn qw15_a_runtime_that_floods_the_ledger_is_refused() {
+    // A runtime that creates 100,000 accounts per APPLY: the node stops it
+    // at its write limit, so it fails the smoke test and is never voted on.
+    let (mut chain, mut vs) = testnet(1, 4);
+    let accounts_before = chain.ledger.len();
+    let tx = signed(
+        &mut vs[0],
+        &chain,
+        Body::ProposeRuntime { code: HOG.to_vec() },
+    );
+    let done = run_block(&mut chain, &mut vs, vec![tx]);
+    match &done.txs[0].outcome {
+        TxOutcome::Failed { reason, .. } => assert!(reason.contains("ledger writes"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(chain.upgrades().open().is_none());
+    // The smoke test ran on throwaway state: nothing leaked into the chain.
+    assert!(chain.ledger.len() < accounts_before + 10);
 }

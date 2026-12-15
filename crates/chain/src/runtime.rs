@@ -192,6 +192,7 @@ impl Runtime {
         host.input = input.to_vec();
         host.output.clear();
         host.exit = None;
+        host.writes = 0;
         let result = (|| {
             let mut machine = Machine::load(&self.code, &config()).map_err(|e| e.to_string())?;
             machine
@@ -378,9 +379,30 @@ struct Host<'a> {
     /// Total issuance at the last savepoint.
     issued_at_savepoint: u128,
     effect: Option<TxOutcome>,
+    /// `SET_*` ecalls in the current call (see `MAX_HOST_WRITES`).
+    writes: u64,
 }
 
 const MAX_OUTPUT: u64 = 1 << 20;
+
+/// Most ledger writes one runtime call may make. `END_BLOCK` pays every
+/// voter (4 writes each), so it gets 8 per seat; an `APPLY` needs a handful. A runtime
+/// that wants more is broken or hostile, and could otherwise create millions
+/// of accounts per call (QW-15).
+const MAX_HOST_WRITES: u64 = 8 * crate::settings::MAX_SEATS as u64 + 64;
+
+impl Host<'_> {
+    /// Counts one ledger write against `MAX_HOST_WRITES`.
+    fn count_write(&mut self) -> std::result::Result<(), String> {
+        self.writes += 1;
+        if self.writes > MAX_HOST_WRITES {
+            return Err(format!(
+                "runtime made more than {MAX_HOST_WRITES} ledger writes in one call"
+            ));
+        }
+        Ok(())
+    }
+}
 
 impl<'a> Host<'a> {
     fn new(env: Env<'a>) -> Self {
@@ -399,6 +421,7 @@ impl<'a> Host<'a> {
             lowered: 0,
             issued_at_savepoint,
             effect: None,
+            writes: 0,
         }
     }
 
@@ -521,6 +544,7 @@ impl<'a> Host<'a> {
                 cx.set_ret(network.id().into());
             }
             nr::SET_BALANCE => {
+                self.count_write()?;
                 let who = Self::address(cx, cx.arg(0))?;
                 let new = Self::u128_at(cx, cx.arg(1))?;
                 let world = self.world()?;
@@ -535,6 +559,7 @@ impl<'a> Host<'a> {
                 }
             }
             nr::SET_NONCE => {
+                self.count_write()?;
                 let who = Self::address(cx, cx.arg(0))?;
                 let world = self.world()?;
                 let old = world.ledger.nonce(who);
@@ -542,6 +567,7 @@ impl<'a> Host<'a> {
                 self.undo.push(Undo::Nonce(who, old));
             }
             nr::SET_ISSUED => {
+                self.count_write()?;
                 let new = Self::u128_at(cx, cx.arg(0))?;
                 let world = self.world()?;
                 let old = world.ledger.issued();
@@ -836,5 +862,48 @@ impl Upgrades {
             version: runtime.version(),
         });
         Some(runtime)
+    }
+}
+
+#[cfg(test)]
+mod limits_tests {
+    use super::*;
+
+    /// The real runtime pays a full validator set within one call's gas and
+    /// write limits (QW-15 lowered both).
+    #[test]
+    fn qw15_end_block_pays_a_full_validator_set_within_the_limits() {
+        let runtime = Runtime::genesis();
+        let mut ledger = Ledger::default();
+        let voters: Vec<[u8; 20]> = (0..crate::settings::MAX_SEATS)
+            .map(|i| {
+                let mut a = [0x10; 20];
+                a[..8].copy_from_slice(&(i as u64).to_le_bytes());
+                a
+            })
+            .collect();
+        // Fees to share, so every voter also gets a fee transfer.
+        ledger.mint(crate::fees::FEE_POOL, 1_000_000_000).unwrap();
+        let (mut contracts, vm, mut seats) = (Registry::default(), Vm::new(), Seats::default());
+        let block = api::EndBlock {
+            slot: 1,
+            seats: crate::settings::MAX_SEATS as u32,
+            proposer: voters[0],
+            txs_served: crate::settings::MAX_TXS_PER_BLOCK as u64,
+            voters: voters.clone(),
+        };
+        let world = World {
+            ledger: &mut ledger,
+            contracts: &mut contracts,
+            vm: &vm,
+            seats: &mut seats,
+            network: Network::Mainnet,
+            slot: 1,
+            sender: None,
+        };
+        runtime
+            .end_block(world, &block)
+            .expect("a full set is paid");
+        assert!(voters.iter().all(|v| ledger.balance(Address(*v)) > 0));
     }
 }

@@ -33,10 +33,15 @@ use qwill_runtime_api::{
 #[cfg(not(any(
     feature = "upgrade-test",
     feature = "upgrade-test-broken",
-    feature = "upgrade-test-v3"
+    feature = "upgrade-test-v3",
+    feature = "upgrade-test-hog"
 )))]
 const SPEC_VERSION: u32 = 1;
-#[cfg(any(feature = "upgrade-test", feature = "upgrade-test-broken"))]
+#[cfg(any(
+    feature = "upgrade-test",
+    feature = "upgrade-test-broken",
+    feature = "upgrade-test-hog"
+))]
 const SPEC_VERSION: u32 = 2;
 #[cfg(feature = "upgrade-test-v3")]
 const SPEC_VERSION: u32 = 3;
@@ -402,7 +407,21 @@ fn broken_from(slot: u64) {
 #[cfg(not(feature = "upgrade-test-broken"))]
 fn broken_from(_slot: u64) {}
 
+/// The hostile test build: every APPLY first creates 100,000 accounts by
+/// setting their nonces, which the node's write limit must stop (QW-15).
+#[cfg(feature = "upgrade-test-hog")]
+fn hog() {
+    for i in 0u64..100_000 {
+        let mut who = [0x77; 20];
+        who[..8].copy_from_slice(&i.to_le_bytes());
+        sys::set_nonce(&who, 1);
+    }
+}
+#[cfg(not(feature = "upgrade-test-hog"))]
+fn hog() {}
+
 fn apply(tx: Apply) -> Applied {
+    hog();
     broken_from(tx.slot);
     let rejected = |status, a, b| Applied {
         outcome: outcome::REJECTED,
