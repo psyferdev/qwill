@@ -44,8 +44,9 @@ use crate::rewards::Utility;
 use crate::runtime::{status_error, Applied, Runtime, Upgrades, World};
 use crate::seats::Seats;
 use crate::settings::{
-    BLOCK_GAS_LIMIT, JOIN_SLACK, MAINNET_SUPPLY, MAX_SEATS, MAX_TXS_PER_BLOCK, MIN_SEATS,
-    POINTS_PER_TX, POINTS_PROPOSE, POINTS_VOTE, QUORUM_DEN, QUORUM_NUM, SLOTS_PER_EPOCH,
+    BLOCK_GAS_LIMIT, JOIN_SLACK, MAINNET_SUPPLY, MAX_SEATS, MAX_SERVED_FOR_POINTS,
+    MAX_TXS_PER_BLOCK, MIN_SEATS, POINTS_PER_TX, POINTS_PROPOSE, POINTS_VOTE, QUORUM_DEN,
+    QUORUM_NUM, SLOTS_PER_EPOCH,
 };
 use crate::tx::{Body, SignedTx, Tx};
 use crate::votekeys::{Accepted, VoteKeys};
@@ -151,7 +152,7 @@ impl Chain {
                     params.seat_bond
                 ));
             }
-            seats.open(founder, params.seat_bond);
+            seats.open(founder, params.seat_bond, 0);
         }
         Ok(Self {
             ledger,
@@ -539,10 +540,16 @@ impl Chain {
         let txs: Vec<TxReport> = block.txs.iter().map(|tx| self.apply(slot, tx)).collect();
         let gas_used = txs.iter().map(|tx| gas_of(&tx.outcome)).sum();
         let fees: u128 = txs.iter().map(|tx| tx.fee).sum();
-        let served = txs
+        // Points for serving transactions count only others' transactions
+        // that paid a fee, and stop at `MAX_SERVED_FOR_POINTS`: a proposer
+        // padding its own block used to take most of the slot's reward
+        // (QW-12).
+        let served = (txs
             .iter()
             .filter(|tx| matches!(tx.outcome, TxOutcome::Ok { .. } | TxOutcome::Moved))
-            .count() as u64;
+            .filter(|tx| tx.fee > 0 && tx.sender.is_some_and(|who| who != block.proposer))
+            .count() as u64)
+            .min(MAX_SERVED_FOR_POINTS);
 
         let absent: Vec<Address> = validators
             .iter()
@@ -644,7 +651,7 @@ impl Chain {
         if applying {
             let bond = self.params.seat_bond;
             self.ledger.lock(done.account, bond)?;
-            self.seats.open(done.account, bond);
+            self.seats.open(done.account, bond, done.first_slot);
         }
         Ok((done, applying))
     }

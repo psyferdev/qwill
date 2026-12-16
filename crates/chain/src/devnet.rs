@@ -708,19 +708,31 @@ impl Devnet {
                 self.chain.finalize_trusted(&block, &voters)
             }
             None => {
-                let mut mask = vec![0u8; self.validators.len().div_ceil(8)];
                 let mut votes = Vec::new();
-                for (i, v) in self.validators.iter_mut().enumerate() {
+                for v in &mut self.validators {
                     if !set.contains(&v.address) {
                         continue;
                     }
                     if let Some(vote) = v.vote(slot, &id) {
-                        mask[i / 8] |= 1 << (i % 8);
                         votes.push(vote);
                     }
                 }
+                let result = self.chain.finalize(&block, &votes);
+                // The journal keeps the votes the chain COUNTED (they all
+                // verified), not every vote returned: a replay trusts this
+                // mask, so it must reach exactly the same outcome. A slot
+                // that failed keeps an empty mask, and replays as a skip
+                // (QW-10).
+                let mut mask = vec![0u8; self.validators.len().div_ceil(8)];
+                if let Ok(done) = &result {
+                    for (i, v) in self.validators.iter().enumerate() {
+                        if done.voters.contains(&v.address) {
+                            mask[i / 8] |= 1 << (i % 8);
+                        }
+                    }
+                }
                 self.record_step(&mask);
-                self.chain.finalize(&block, &votes)
+                result
             }
         };
 

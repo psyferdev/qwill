@@ -72,6 +72,8 @@ impl Default for Seats {
 pub struct Seat {
     /// Coins locked for this seat.
     pub bond: u128,
+    /// The first slot it votes in (0 for a founder).
+    pub joins_at: u64,
     /// The first slot the seat no longer votes in, once it has asked to leave.
     pub leaves_at: Option<u64>,
 }
@@ -164,6 +166,24 @@ impl Seats {
         if self.voting_at(first_slot) >= MAX_SEATS {
             return Err(Error::SetFull(MAX_SEATS));
         }
+        // At most a third of the seats already there may join in one epoch
+        // (at least one): taking two thirds of the set takes many epochs, in
+        // plain sight, with room for others to join meanwhile (QW-13).
+        let joining = self
+            .seats
+            .values()
+            .filter(|seat| seat.joins_at == first_slot)
+            .count();
+        let staying = self
+            .seats
+            .values()
+            .filter(|seat| seat.joins_at < first_slot)
+            .filter(|seat| seat.leaves_at.is_none_or(|leaves| first_slot < leaves))
+            .count();
+        let limit = (staying / 3).max(1);
+        if joining >= limit {
+            return Err(Error::EpochFull { first_slot, limit });
+        }
         Ok(())
     }
 
@@ -181,11 +201,12 @@ impl Seats {
 
     /// Opens a seat with `bond` locked. The caller has already checked the
     /// rules and locked the coins.
-    pub fn open(&mut self, who: Address, bond: u128) {
+    pub fn open(&mut self, who: Address, bond: u128, joins_at: u64) {
         self.seats.insert(
             who,
             Seat {
                 bond,
+                joins_at,
                 leaves_at: None,
             },
         );

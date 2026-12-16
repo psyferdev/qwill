@@ -184,8 +184,7 @@ fn new(options: &Options) -> Result<()> {
     write_private(&file, &seed)?;
 
     let mut identity = Wallet::new("validator", &seed)?;
-    let announcement =
-        identity.announce(chain, FIRST_SEQ, options.first_slot, &public)?;
+    let announcement = identity.announce(chain, FIRST_SEQ, options.first_slot, &public)?;
     println!("validator made");
     println!("address:      {}", identity.address);
     println!(

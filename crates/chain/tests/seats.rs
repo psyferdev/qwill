@@ -212,13 +212,37 @@ fn the_chain_itself_refuses_an_application_without_the_bond() {
 fn a_full_validator_set_turns_applicants_away() {
     let mut seats = Seats::default();
     for i in 0..MAX_SEATS {
-        assert!(seats.check_join(SLOTS_PER_EPOCH).is_ok());
-        seats.open(Address::from_byte(i as u8 + 1), SEAT_BOND);
+        seats.open(Address::from_byte(i as u8 + 1), SEAT_BOND, 0);
     }
     assert!(matches!(
         seats.check_join(SLOTS_PER_EPOCH),
         Err(Error::SetFull(max)) if max == MAX_SEATS
     ));
+}
+
+#[test]
+fn qw13_at_most_a_third_of_the_set_joins_in_one_epoch() {
+    let mut seats = Seats::default();
+    for i in 0..9 {
+        seats.open(Address::from_byte(i + 1), SEAT_BOND, 0);
+    }
+    // Nine seats: three may join at the next epoch, and no more.
+    for i in 0..3 {
+        assert!(seats.check_join(SLOTS_PER_EPOCH).is_ok());
+        seats.open(Address::from_byte(50 + i), SEAT_BOND, SLOTS_PER_EPOCH);
+    }
+    assert!(matches!(
+        seats.check_join(SLOTS_PER_EPOCH),
+        Err(Error::EpochFull { limit: 3, .. })
+    ));
+    // The epoch after counts the new seats among those already there: four.
+    assert!(seats.check_join(2 * SLOTS_PER_EPOCH).is_ok());
+    // A small set still lets one in each epoch.
+    let mut small = Seats::default();
+    small.open(Address::from_byte(1), SEAT_BOND, 0);
+    assert!(small.check_join(SLOTS_PER_EPOCH).is_ok());
+    small.open(Address::from_byte(2), SEAT_BOND, SLOTS_PER_EPOCH);
+    assert!(small.check_join(SLOTS_PER_EPOCH).is_err());
 }
 
 // ── Leaving ────────────────────────────────────────────────────────────
@@ -411,7 +435,7 @@ fn a_bond_stays_locked_until_the_unbonding_is_over() {
 fn a_seat_that_has_stopped_voting_no_longer_fills_the_validator_set() {
     let mut seats = Seats::default();
     for i in 0..MAX_SEATS {
-        seats.open(Address::from_byte(i as u8 + 1), SEAT_BOND);
+        seats.open(Address::from_byte(i as u8 + 1), SEAT_BOND, 0);
     }
     // Asks to leave during the second epoch, so it stops voting at the start of
     // the third (slot 2 * SLOTS_PER_EPOCH).

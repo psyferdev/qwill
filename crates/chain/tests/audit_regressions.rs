@@ -393,3 +393,119 @@ fn qw11_a_transaction_for_one_chain_is_refused_by_another() {
         Err(qwill_chain::Error::Crypto(_))
     ));
 }
+
+#[test]
+fn qw10_a_replayed_journal_reaches_the_same_balances() {
+    // The consensus review's scenario: a gas flood across key rotations,
+    // journaled, then replayed on a fresh devnet. The journal now keeps only
+    // the votes the chain counted, so the replay pays exactly the same.
+    use qwill_chain::{Config, Devnet, SlotResult};
+    let config = Config {
+        validators: 4,
+        key_height: 5,
+        flaky: false,
+        traffic: false,
+        ..Config::default()
+    };
+    let mut net = Devnet::new(&config).unwrap();
+    let spam = net.create_wallet("spam").unwrap();
+    net.faucet(spam).unwrap();
+    let mut inputs = net.take_inputs();
+    let mut live = Vec::new();
+    while net.chain().next_slot() < 19 {
+        live.push(net.step());
+        inputs.extend(net.take_inputs());
+    }
+    for _ in 0..24 {
+        net.submit_as(
+            "spam",
+            Body::Call {
+                contract: qwill_contracts::Address([0x55; 20]),
+                gas_limit: 5_000_000,
+                input: Vec::new(),
+            },
+        )
+        .unwrap();
+    }
+    inputs.extend(net.take_inputs());
+    for _ in 0..80 {
+        live.push(net.step());
+        inputs.extend(net.take_inputs());
+    }
+
+    let mut again = Devnet::new(&config).unwrap();
+    let mut replayed = Vec::new();
+    for input in &inputs {
+        if let Some(report) = again.replay(input).unwrap() {
+            replayed.push(report);
+        }
+    }
+    let finals = |reports: &[qwill_chain::SlotReport]| -> Vec<u64> {
+        reports
+            .iter()
+            .filter(|r| matches!(r.result, SlotResult::Finalized(_)))
+            .map(|r| r.slot)
+            .collect()
+    };
+    assert_eq!(finals(&live), finals(&replayed), "the same slots are final");
+    assert_eq!(net.chain().ledger.issued(), again.chain().ledger.issued());
+    for (name, address) in net.accounts() {
+        assert_eq!(
+            net.chain().ledger.balance(address),
+            again.chain().ledger.balance(address),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn qw12_padding_a_block_does_not_take_the_others_reward() {
+    // The consensus review's proof: the proposer fills its block with 64
+    // transfers to itself. Its own transactions no longer earn points, so
+    // the other validators' share stays what it is in an empty block.
+    let (mut chain, mut vs) = testnet(4, 4);
+    let others = |chain: &Chain, vs: &[Validator], leader| -> u128 {
+        vs.iter()
+            .filter(|v| v.address != leader)
+            .map(|v| chain.ledger.balance(v.address))
+            .sum()
+    };
+    let leader = chain.leader(chain.next_slot()).unwrap();
+    let li = vs.iter().position(|v| v.address == leader).unwrap();
+    let before = others(&chain, &vs, leader);
+    run_block(&mut chain, &mut vs, vec![]);
+    let empty_share = others(&chain, &vs, leader) - before;
+
+    for _ in 0..3 {
+        run_block(&mut chain, &mut vs, vec![]);
+    }
+    assert_eq!(chain.leader(chain.next_slot()).unwrap(), leader);
+    let n0 = chain.ledger.nonce(leader);
+    let chain_id = chain.chain_id();
+    let txs: Vec<Tx> = (0..64)
+        .map(|i| {
+            Tx::Signed(
+                vs[li]
+                    .sign_tx(
+                        chain_id,
+                        n0 + i,
+                        Body::Transfer {
+                            coin: Coin::Native,
+                            to: leader,
+                            amount: 1,
+                        },
+                    )
+                    .unwrap(),
+            )
+        })
+        .collect();
+    let before = others(&chain, &vs, leader);
+    let done = run_block(&mut chain, &mut vs, txs);
+    assert_eq!(done.txs.len(), 64);
+    let padded_share = others(&chain, &vs, leader) - before;
+    // They split the padding's fees too, so they get at least as much.
+    assert!(
+        padded_share >= empty_share,
+        "others got {padded_share}, {empty_share} in an empty block"
+    );
+}

@@ -60,6 +60,9 @@ pub enum Error {
     NotEpochStart { epoch: u64, got: u64 },
     #[error("the validator set is full ({0} seats)")]
     SetFull(usize),
+
+    #[error("{limit} new seats already join at slot {first_slot}; apply for a later epoch")]
+    EpochFull { first_slot: u64, limit: usize },
     #[error("{0} already holds a seat")]
     AlreadySeated(Address),
     #[error("{0} holds no seat")]

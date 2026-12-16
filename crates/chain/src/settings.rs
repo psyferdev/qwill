@@ -179,6 +179,11 @@ pub const POINTS_VOTE: u64 = 10;
 pub const POINTS_PROPOSE: u64 = 20;
 /// Extra points to the proposer for each transaction that ran successfully.
 pub const POINTS_PER_TX: u64 = 2;
+/// Most transactions per block that earn the proposer points: with
+/// `POINTS_PER_TX` that is at most `POINTS_PROPOSE` again. Only others'
+/// transactions that paid a fee count. Padding a block is then worth little,
+/// whoever pays for the padding (QW-12).
+pub const MAX_SERVED_FOR_POINTS: u64 = 10;
 
 // ── Domain strings (never reuse one for two jobs) ───────────────────────
 pub(crate) const ADDRESS_DOMAIN: &str = "qwill/address/v0";
