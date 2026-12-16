@@ -265,10 +265,23 @@ fn calls_with_coins_and_contract_messages_from_the_wallet_are_read_the_same() {
     assert_eq!(value, vec![(Coin::Native, 2_500_000)]);
     assert_eq!(input, vec![1, 2]);
 
-    let registry = qwill_chain::Registry::default();
+    let mut registry = qwill_chain::Registry::default();
+    registry.set_chain(on(Network::Testnet));
     let world = registry.world(None);
     let message = unhex(&vector["contract_message"]);
     let signature = unhex(&vector["contract_signature"]);
-    assert_eq!(world.verify(&signature, &message), Ok(Some(expected)));
-    assert_eq!(world.verify(&signature, b"another message"), Ok(None));
+    let spaces = qwill_chain::spaces_address();
+    assert_eq!(
+        world.verify(&signature, &message, spaces),
+        Ok(Some(expected))
+    );
+    assert_eq!(
+        world.verify(&signature, b"another message", spaces),
+        Ok(None)
+    );
+    // Signed for Spaces: no other contract can use it (QW-23).
+    assert_eq!(
+        world.verify(&signature, &message, Address([0x77; 20])),
+        Ok(None)
+    );
 }

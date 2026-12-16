@@ -123,10 +123,22 @@ pub trait Backend {
     /// `None` if this backend cannot hash.
     fn hash(&self, kind: HashKind, data: &[u8]) -> Option<[u8; 32]>;
     /// Checks a post-quantum signature in the chain's wire format
-    /// (`[scheme id][public key][signature]`) over `message`. Returns the
-    /// signer's address if it is valid. `Err(Unsupported)` if this backend
-    /// cannot check signatures.
-    fn verify(&self, signature: &[u8], message: &[u8]) -> Result<Option<Address>>;
+    /// (`[scheme id][public key][signature]`) over `message`, signed for
+    /// `verifier` (the contract asking) on this chain. Returns the signer's
+    /// address if it is valid. `Err(Unsupported)` if this backend cannot
+    /// check signatures.
+    fn verify(
+        &self,
+        signature: &[u8],
+        message: &[u8],
+        verifier: Address,
+    ) -> Result<Option<Address>>;
+
+    /// Gas for checking `signature`, charged before it is checked. Some
+    /// schemes take several times longer than others (QW-25).
+    fn verify_gas(&self, _signature: &[u8]) -> u64 {
+        crate::gas::VERIFY
+    }
 }
 
 #[derive(Debug, Clone)]

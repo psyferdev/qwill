@@ -267,20 +267,31 @@ export function encodeCallWithBody(
 }
 
 /** `CONTRACT_MESSAGE_DOMAIN` in crates/chain/src/contracts.rs. */
-const CONTRACT_MESSAGE_DOMAIN = utf8ToBytes('qwill/contract-message/v0\0');
+const CONTRACT_MESSAGE_DOMAIN = utf8ToBytes('qwill/contract-message/v1\0');
 
 /**
- * Signs `message` for a contract to check with `ctx.verify`, as
+ * Signs `message` for `contract` to check with `ctx.verify`, as
  * `Wallet::sign_for_contract` does: the wire format over
- * `CONTRACT_MESSAGE_DOMAIN || message`, so it can never pass as a transaction.
- * Returns the signature in wire form, as hex.
+ * `CONTRACT_MESSAGE_DOMAIN || network || genesis || contract || message`, so
+ * it can never pass as a transaction, nor be checked by another contract or
+ * on another chain (QW-23). Returns the signature in wire form, as hex.
  */
 export function signContractMessage(
   identity: Identity,
+  network: Network,
+  genesis: string,
+  contract: string,
   message: Uint8Array,
   options: { deterministic?: boolean } = {},
 ): string {
-  const signed = concatBytes(CONTRACT_MESSAGE_DOMAIN, message);
+  checkAddress(contract.toLowerCase(), 'contract');
+  const signed = concatBytes(
+    CONTRACT_MESSAGE_DOMAIN,
+    Uint8Array.of(NETWORKS[network]),
+    hexToBytes(parseGenesis(genesis)),
+    hexToBytes(contract.toLowerCase().slice(2)),
+    message,
+  );
   const signature = ml_dsa44.sign(signed, identity.secretKey, {
     context: SIGN_CONTEXT,
     ...(options.deterministic ? { extraEntropy: false as const } : {}),

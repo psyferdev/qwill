@@ -290,9 +290,18 @@ impl<'a> Context<'a> {
     /// public key, signature) over `message`. Returns who signed it, or
     /// `None` if it is not valid. Use it for multisigs, signed vouchers and
     /// orders signed off the chain.
+    ///
+    /// The signature must have been made for THIS contract on THIS chain
+    /// (`Wallet::sign_for_contract`): one made for another contract, or on
+    /// another network or chain, is not valid here (QW-23).
     pub fn verify(&self, signature: &[u8], message: &[u8]) -> Result<Option<Address>> {
-        self.consume_gas(gas::VERIFY + gas::HASH_PER_WORD * (message.len() as u64).div_ceil(32))?;
-        self.backend.verify(signature, message)
+        let words = (message.len() as u64).div_ceil(32);
+        self.consume_gas(
+            self.backend
+                .verify_gas(signature)
+                .saturating_add(gas::HASH_PER_WORD * words),
+        )?;
+        self.backend.verify(signature, message, self.me())
     }
 
     // ── Raw bytes ───────────────────────────────────────────────────────

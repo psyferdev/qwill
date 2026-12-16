@@ -12,6 +12,7 @@ name = "qwill"
 path = "src/main.rs"
 
 [dependencies]
+zeroize = "1"  # wipes seed copies after use (QW-36)
 qwill-votes = { path = "../votes" }
 qwill-chain = { path = "../chain" }
 qwill-vm = { path = "../vm" }  # `qwill contract`: check a contract loads, read its ABI

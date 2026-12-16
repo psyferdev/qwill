@@ -45,5 +45,9 @@ pub const HASH_PER_WORD: u64 = 6;
 /// Copying bytes the host already holds into a contract (a VM contract
 /// reading what its last call returned): this much per 32 bytes (QW-14).
 pub const COPY_PER_WORD: u64 = 3;
-/// Checking one post-quantum signature (ML-DSA). It is real work.
+/// Checking one post-quantum signature (ML-DSA, FN-DSA). It is real work.
+/// SLH-DSA, several times slower, costs `VERIFY_SLOW` instead.
 pub const VERIFY: u64 = 50_000;
+/// Checking one SLH-DSA signature: measured at about 4x an ML-DSA check
+/// (QW-25).
+pub const VERIFY_SLOW: u64 = 200_000;

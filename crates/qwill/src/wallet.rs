@@ -135,7 +135,7 @@ fn new(options: &Options) -> Result<()> {
     OsRng
         .try_fill_bytes(&mut seed)
         .map_err(|_| "the system could not give random bytes")?;
-    write_private(&file, &seed)?;
+    crate::home::write_secret_durably(&file, &seed)?;
     let wallet = Wallet::new(&options.name, &seed)?;
     println!("wallet `{}` made", options.name);
     println!("address: {}", wallet.address);
@@ -143,19 +143,6 @@ fn new(options: &Options) -> Result<()> {
         "seed:    {} (not encrypted; testnet money only)",
         file.display()
     );
-    Ok(())
-}
-
-/// A new file only the owner can read; fails if it already exists.
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
-    let mut open = fs::OpenOptions::new();
-    open.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        open.mode(0o600);
-    }
-    open.open(path)?.write_all(bytes)?;
     Ok(())
 }
 
@@ -167,15 +154,10 @@ fn load(options: &Options) -> Result<Wallet> {
 pub(crate) fn load_wallet(name: &str) -> Result<Wallet> {
     let home = Home::locate()?;
     let file = home.wallet_dir(name)?.join(SEED_FILE);
-    let bytes = fs::read(&file).map_err(|_| {
-        format!("no wallet called `{name}`; make one with `qwill wallet new --name {name}`")
-    })?;
-    let seed: [u8; SEED_LEN] = bytes.try_into().map_err(|_| {
-        format!(
-            "{} is damaged (it must be {SEED_LEN} bytes)",
-            file.display()
-        )
-    })?;
+    let seed = crate::home::read_seed(
+        &file,
+        &format!("no wallet called `{name}`; make one with `qwill wallet new --name {name}`"),
+    )?;
     Ok(Wallet::new(name, &seed)?)
 }
 

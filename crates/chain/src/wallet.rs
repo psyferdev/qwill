@@ -64,9 +64,15 @@ impl Wallet {
     /// format (`[scheme][public key][signature]`) over
     /// `CONTRACT_MESSAGE_DOMAIN || message`, so it can never pass as a
     /// transaction.
-    pub fn sign_for_contract(&mut self, message: &[u8]) -> Result<Vec<u8>> {
-        let mut signed = crate::contracts::CONTRACT_MESSAGE_DOMAIN.to_vec();
-        signed.extend_from_slice(message);
+    ///
+    /// It is valid only for `contract`, on `chain` (QW-23).
+    pub fn sign_for_contract(
+        &mut self,
+        chain: ChainId,
+        contract: Address,
+        message: &[u8],
+    ) -> Result<Vec<u8>> {
+        let signed = crate::contracts::contract_message(chain, contract, message);
         let signature = self.identity.sign(&signed)?;
         Ok(qwill_crypto::wire::encode(
             DEFAULT_BACKEND,

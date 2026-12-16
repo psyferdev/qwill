@@ -104,9 +104,12 @@ export async function deploy({ from, code, salt, gasLimit }) {
   return request("qwill_sendTransaction", { kind: "deploy", code: hex(code), salt: String(salt), gas: String(gasLimit) });
 }
 
-/** Signs a message for a contract to check (`ctx.verify`). */
-export async function signMessage(message) {
-  return request("qwill_signMessage", { message });
+/**
+ * Signs a message for `contract` to check (`ctx.verify`). The signature is
+ * valid for that one contract, on this node's chain.
+ */
+export async function signMessage({ contract, message }) {
+  return request("qwill_signMessage", { contract, message });
 }
 
 export { core };

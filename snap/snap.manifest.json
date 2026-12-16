@@ -3,7 +3,7 @@
   "description": "Holds a post-quantum Qwill key made from your MetaMask recovery phrase and signs Qwill transfers you approve.",
   "proposedName": "Qwill",
   "source": {
-    "shasum": "lozs4YauSrHd1M5ibNIPUIMeo8AHIMy7kevY/03ebIQ=",
+    "shasum": "1liXfK3AExln4AG4/HidIOP8ABeCaG2L+0ubqvLA9gY=",
     "location": {
       "npm": {
         "filePath": "dist/bundle.js",

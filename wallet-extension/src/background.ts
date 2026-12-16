@@ -453,15 +453,28 @@ async function provider(origin: string, method: string, params: any): Promise<un
     case 'qwill_signMessage': {
       if (!isConnected) throw ERRORS.unauthorized;
       const from = await selected();
+      // A message is signed for one contract on one chain (QW-23).
+      const contract = address(params?.contract, 'contract');
+      const { node } = await settings();
+      const info = await accountInfo(node, from);
       const bytes =
         typeof params?.hex === 'string'
           ? hexInput(params.hex, 'hex')
           : new TextEncoder().encode(String(params?.message ?? ''));
       if (bytes.length === 0 || bytes.length > 4096) throw new Error('a message is 1 to 4096 bytes');
       const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-      const yes = await ask({ kind: 'message', origin, from, text, hex: bytesToHex(bytes) });
+      const yes = await ask({
+        kind: 'message',
+        origin,
+        from,
+        text,
+        hex: bytesToHex(bytes),
+        contract,
+        network: `${info.network}, chain ${info.chain.slice(0, 8)}`,
+      });
       if (!yes) throw ERRORS.rejected;
-      return { signature: signContractMessage(await identity(from), bytes), address: from };
+      const signature = signContractMessage(await identity(from), info.network, info.chain, contract, bytes);
+      return { signature, address: from };
     }
     default:
       throw ERRORS.unsupported;

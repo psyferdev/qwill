@@ -30,8 +30,6 @@ use crate::{hex, Result};
 use qwill_chain::{ChainId, Network, Wallet};
 use qwill_votes::{FileStore, VoteKey, MAX_HEIGHT};
 use rand_core::{OsRng, RngCore};
-use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -181,7 +179,7 @@ fn new(options: &Options) -> Result<()> {
     OsRng
         .try_fill_bytes(&mut seed)
         .map_err(|_| "the system could not give random bytes")?;
-    write_private(&file, &seed)?;
+    crate::home::write_secret_durably(&file, &seed)?;
 
     let mut identity = Wallet::new("validator", &seed)?;
     let announcement = identity.announce(chain, FIRST_SEQ, options.first_slot, &public)?;
@@ -202,14 +200,10 @@ fn show(options: &Options) -> Result<()> {
     let home = Home::locate()?;
     let _lock = home.lock()?;
     let file = identity_dir(&home).join(SEED_FILE);
-    let bytes = fs::read(&file)
-        .map_err(|_| "no validator here yet; make one with `qwill validator new`")?;
-    let seed: [u8; SEED_LEN] = bytes.try_into().map_err(|_| {
-        format!(
-            "{} is damaged (it must be {SEED_LEN} bytes)",
-            file.display()
-        )
-    })?;
+    let seed = crate::home::read_seed(
+        &file,
+        "no validator here yet; make one with `qwill validator new`",
+    )?;
     if !home.has_key() {
         return Err("no vote key here; `qwill rotate` makes one".into());
     }
@@ -228,18 +222,5 @@ fn show(options: &Options) -> Result<()> {
         key.remaining()
     );
     println!("announcement: {}", hex::encode(&announcement));
-    Ok(())
-}
-
-/// A new file only the owner can read; fails if it already exists.
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
-    let mut open = fs::OpenOptions::new();
-    open.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        open.mode(0o600);
-    }
-    open.open(path)?.write_all(bytes)?;
     Ok(())
 }

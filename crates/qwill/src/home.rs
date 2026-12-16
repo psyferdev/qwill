@@ -128,3 +128,51 @@ pub fn create_private_dir(path: &PathBuf) -> Result<()> {
     builder.create(path)?;
     Ok(())
 }
+
+/// Writes a new secret file (a seed) so that it survives a crash or power
+/// loss, and never replaces one that exists: a temporary file only the owner
+/// can read, flushed to disk, linked into place (which fails if the name is
+/// taken), the directory flushed, then read back and compared. Only after
+/// this returns may the caller show an address made from it (QW-24).
+pub fn write_secret_durably(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    if path.exists() {
+        return Err(format!("{} already exists; it is never overwritten", path.display()).into());
+    }
+    let temp = path.with_extension("tmp");
+    let _ = std::fs::remove_file(&temp);
+    {
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            open.mode(0o600);
+        }
+        let mut file = open.open(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    // A hard link, unlike a rename, refuses to replace an existing file.
+    let linked = std::fs::hard_link(&temp, path);
+    let _ = std::fs::remove_file(&temp);
+    linked?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    if std::fs::read(path)? != bytes {
+        return Err(format!("{} did not read back as written", path.display()).into());
+    }
+    Ok(())
+}
+
+/// Reads a 32-byte seed file. The copy is wiped when dropped (QW-36).
+pub fn read_seed(path: &std::path::Path, missing: &str) -> Result<zeroize::Zeroizing<[u8; 32]>> {
+    let bytes = zeroize::Zeroizing::new(std::fs::read(path).map_err(|_| missing.to_string())?);
+    let seed: [u8; 32] = bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| format!("{} is damaged (it must be 32 bytes)", path.display()))?;
+    Ok(zeroize::Zeroizing::new(seed))
+}

@@ -678,11 +678,13 @@ fn contracts_can_hash_with_the_usual_functions() {
 
 #[test]
 fn contracts_check_post_quantum_signatures_with_a_domain() {
+    let chain = qwill_chain::ChainId::new(qwill_chain::Network::Testnet, [9; 32]);
     let mut registry = Registry::default();
+    registry.set_chain(chain);
     let contract = setup(&mut registry, "crypto", crypto_contract);
     let mut wallet = Wallet::new("signer", &[3; 32]).unwrap();
     let message = b"sell 10 for 100 by slot 900";
-    let signature = wallet.sign_for_contract(message).unwrap();
+    let signature = wallet.sign_for_contract(chain, contract, message).unwrap();
 
     let check = |registry: &mut Registry, signature: &[u8], message: &[u8]| {
         call(
@@ -709,6 +711,28 @@ fn contracts_check_post_quantum_signatures_with_a_domain() {
     let last = wrong.len() - 1;
     wrong[last] ^= 1;
     assert!(check(&mut registry, &wrong, message).is_empty());
+
+    // Signed for another contract, or for this contract on another chain:
+    // not valid here (QW-23).
+    let elsewhere = wallet
+        .sign_for_contract(chain, qwill_contracts::Address([0x77; 20]), message)
+        .unwrap();
+    assert!(check(&mut registry, &elsewhere, message).is_empty());
+    let other_chain = qwill_chain::ChainId::new(qwill_chain::Network::Testnet, [8; 32]);
+    let replayed = wallet
+        .sign_for_contract(other_chain, contract, message)
+        .unwrap();
+    assert!(check(&mut registry, &replayed, message).is_empty());
+
+    // Ed25519 is not post-quantum: a valid Ed25519 signature proves nothing
+    // to a contract (QW-22).
+    use qwill_crypto::Scheme;
+    let ed = qwill_crypto::schemes::ed25519::Ed25519;
+    let mut signer = ed.generate().unwrap();
+    let signed = qwill_chain::contract_message(chain, contract, message);
+    let ed_signature =
+        qwill_crypto::wire::encode(&ed, &signer.public_key(), &signer.sign(&signed).unwrap());
+    assert!(check(&mut registry, &ed_signature, message).is_empty());
 }
 
 #[test]

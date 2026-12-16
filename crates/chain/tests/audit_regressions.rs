@@ -602,3 +602,14 @@ fn qw19_a_lapsed_proposer_waits_before_proposing_again() {
         done.txs[0].outcome
     );
 }
+
+#[test]
+fn qw25_slh_dsa_signature_checks_pay_their_real_cost() {
+    use qwill_contracts::Backend;
+    let registry = qwill_chain::Registry::default();
+    let world = registry.world(None);
+    let slh = [qwill_crypto::schemes::ids::SLH_DSA, 0, 0];
+    let ml = [qwill_crypto::schemes::ml_dsa::DEFAULT_BACKEND.id(), 0, 0];
+    assert_eq!(world.verify_gas(&slh), qwill_contracts::gas::VERIFY_SLOW);
+    assert_eq!(world.verify_gas(&ml), qwill_contracts::gas::VERIFY);
+}

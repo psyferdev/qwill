@@ -41,7 +41,17 @@ export type Pending =
       from: string;
       summary: Summary;
     }
-  | { id: string; kind: 'message'; origin: string; from: string; text: string; hex: string };
+  | {
+      id: string;
+      kind: 'message';
+      origin: string;
+      from: string;
+      text: string;
+      hex: string;
+      /** The one contract that can check the signature, and the chain. */
+      contract: string;
+      network: string;
+    };
 
 /** What a transaction does, said for a person. */
 export type Summary = {

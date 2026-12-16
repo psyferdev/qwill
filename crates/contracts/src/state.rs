@@ -67,7 +67,12 @@ impl Backend for Alone<'_> {
     fn hash(&self, _kind: HashKind, _data: &[u8]) -> Option<[u8; 32]> {
         None
     }
-    fn verify(&self, _signature: &[u8], _message: &[u8]) -> Result<Option<Address>> {
+    fn verify(
+        &self,
+        _signature: &[u8],
+        _message: &[u8],
+        _verifier: Address,
+    ) -> Result<Option<Address>> {
         Err(Error::Unsupported)
     }
 }

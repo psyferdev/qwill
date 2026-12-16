@@ -117,7 +117,7 @@ export function makeCallVector(spaces: string): string {
     `deploy_tx=${signBody(identity, 'testnet', VECTOR_GENESIS, 6n, encodeDeployBody(9n, 50_000n, DEPLOY_CODE, Uint8Array.of(7, 7)), { deterministic: true }).tx}`,
     `callwith_tx=${signBody(identity, 'testnet', VECTOR_GENESIS, 7n, encodeCallWithBody(spaces, 30_000n, [{ coin: 'native', amount: 2_500_000n }], Uint8Array.of(1, 2)), { deterministic: true }).tx}`,
     `contract_message=${bytesToHex(CONTRACT_MESSAGE)}`,
-    `contract_signature=${signContractMessage(identity, CONTRACT_MESSAGE, { deterministic: true })}`,
+    `contract_signature=${signContractMessage(identity, 'testnet', VECTOR_GENESIS, spaces, CONTRACT_MESSAGE, { deterministic: true })}`,
     '',
   ].join('\n');
 }

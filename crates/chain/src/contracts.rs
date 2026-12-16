@@ -31,9 +31,10 @@
 //!   are compiled into the node, every node must run the same version;
 //!   changing their rules is a hard fork, like changing any other rule.
 //! - **Signatures a contract checks** (`ctx.verify`) are over
-//!   `CONTRACT_MESSAGE_DOMAIN || message`, never the bare message, so nothing a
-//!   person signs for a contract can be replayed as a transaction (Ethereum's
-//!   EIP-191 lesson).
+//!   `CONTRACT_MESSAGE_DOMAIN || chain id || contract || message`, never the
+//!   bare message: nothing a person signs for a contract can be replayed as a
+//!   transaction (EIP-191), to another contract, or on another network or
+//!   chain (EIP-712; QW-23). Only post-quantum schemes count (QW-22).
 //! - **Not built:** upgrades, deleting a contract, and saving the registry to
 //!   disk (the journal replays it).
 
@@ -41,6 +42,7 @@ use crate::address::{address_of, contract_address, native_code_hash, program_cod
 use crate::error::{Error, Result};
 use crate::hash::Hash;
 use crate::ledger::{Coin, Ledger};
+use crate::network::ChainId;
 use qwill_contracts::{
     create, execute, media_method, space_method, stream_method, Address, Amount, Asset, Backend,
     Call, Changes, CodeHash, Context, Create, Event, HashKind, Journal, Media, Outcome, Spaces,
@@ -58,7 +60,18 @@ const SPACES_NAME: &str = "qwill/spaces";
 /// Gas for a built-in contract's setup call.
 const BUILT_IN_GAS: u64 = 100_000;
 /// What every message a contract checks a signature on starts with.
-pub const CONTRACT_MESSAGE_DOMAIN: &[u8] = b"qwill/contract-message/v0\0";
+pub const CONTRACT_MESSAGE_DOMAIN: &[u8] = b"qwill/contract-message/v1\0";
+
+/// What a signature for `contract` on `chain` signs: see `ctx.verify`.
+pub fn contract_message(chain: ChainId, contract: Address, message: &[u8]) -> Vec<u8> {
+    [
+        CONTRACT_MESSAGE_DOMAIN,
+        &chain.to_bytes(),
+        &contract.0,
+        message,
+    ]
+    .concat()
+}
 
 /// Where the Spaces contract lives, on every chain.
 pub fn spaces_address() -> Address {
@@ -118,6 +131,16 @@ pub struct Registry {
     /// code hash. A description for tools; nothing on the chain reads it.
     abis: BTreeMap<Hash, String>,
     contracts: BTreeMap<Address, Contract>,
+    /// The chain this registry belongs to, for contract-message signatures.
+    /// `None` outside a chain, where `ctx.verify` is unsupported.
+    chain: Option<ChainId>,
+}
+
+impl Registry {
+    /// Ties the registry to its chain (done once, when the chain starts).
+    pub fn set_chain(&mut self, chain: ChainId) {
+        self.chain = Some(chain);
+    }
 }
 
 /// What a transaction runs against: the registry and (on the chain) the
@@ -167,6 +190,15 @@ impl Backend for World<'_> {
         }
     }
 
+    fn verify_gas(&self, signature: &[u8]) -> u64 {
+        match signature.first() {
+            Some(&id) if id == qwill_crypto::schemes::ids::SLH_DSA => {
+                qwill_contracts::gas::VERIFY_SLOW
+            }
+            _ => qwill_contracts::gas::VERIFY,
+        }
+    }
+
     fn hash(&self, kind: HashKind, data: &[u8]) -> Option<[u8; 32]> {
         Some(match kind {
             HashKind::Sha256 => Sha256::digest(data).into(),
@@ -176,11 +208,20 @@ impl Backend for World<'_> {
         })
     }
 
-    fn verify(&self, signature: &[u8], message: &[u8]) -> qwill_contracts::Result<Option<Address>> {
-        let mut signed = Vec::with_capacity(CONTRACT_MESSAGE_DOMAIN.len() + message.len());
-        signed.extend_from_slice(CONTRACT_MESSAGE_DOMAIN);
-        signed.extend_from_slice(message);
+    fn verify(
+        &self,
+        signature: &[u8],
+        message: &[u8],
+        verifier: Address,
+    ) -> qwill_contracts::Result<Option<Address>> {
+        let chain = self
+            .registry
+            .chain
+            .ok_or(qwill_contracts::Error::Unsupported)?;
+        let signed = contract_message(chain, verifier, message);
         Ok(match qwill_crypto::wire::verify(&signed, signature) {
+            // A scheme a quantum computer can break proves nothing (QW-22).
+            Ok(scheme) if !scheme.quantum_safe() => None,
             Ok(scheme) => {
                 let (_, public_key, _) =
                     qwill_crypto::wire::parse(signature).expect("verified, so it parses");

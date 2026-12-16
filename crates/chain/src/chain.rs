@@ -160,9 +160,11 @@ impl Chain {
             }
             seats.open(founder, params.seat_bond, 0);
         }
+        let mut contracts = Registry::with_built_ins()?;
+        contracts.set_chain(ChainId::new(genesis.network, genesis.id()));
         Ok(Self {
             ledger,
-            contracts: Registry::with_built_ins()?,
+            contracts,
             votekeys,
             seats,
             vm: Vm::default(),
