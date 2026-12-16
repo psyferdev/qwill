@@ -138,8 +138,14 @@ impl Chain {
         for allocation in &genesis.allocations {
             ledger.mint_coin(allocation.coin, allocation.who, allocation.amount)?;
         }
+        let mut founders = std::collections::BTreeSet::new();
         for bytes in &genesis.founders {
             let founder = votekeys.announce_genesis(genesis.network, bytes)?.account;
+            // One account is one seat: a second announcement from it would
+            // lock a second bond that no seat records (QW-20).
+            if !founders.insert(founder) {
+                return bad(format!("founder {founder} is named twice"));
+            }
             // Testnet: the bond is created. Mainnet: it comes out of the
             // founder's allocation, so the supply is exactly the allocations.
             if genesis.network != Network::Mainnet {
@@ -644,6 +650,14 @@ impl Chain {
         let applying = !self.seats.holds(verified.account);
         if applying {
             self.check_application(slot, &verified)?;
+        } else if let Some(seat) = self.seats.get(verified.account) {
+            // A seat whose first key is not live yet may not replace it: that
+            // would let it start voting mid-epoch (QW-18).
+            if seat.joins_at > slot {
+                return Err(Error::SeatNotLiveYet {
+                    joins_at: seat.joins_at,
+                });
+            }
         }
         // Everything was checked above, so neither step below can fail
         // halfway and leave a key without a bond.
@@ -735,18 +749,25 @@ impl Chain {
                 effect: Some(outcome),
                 ..
             } => {
+                // The reservation stands: what the runtime in force charges
+                // at most, not the genesis price list (QW-27).
+                let fee = self
+                    .fee_cap(&tx.body)
+                    .unwrap_or_else(|_| fees::cap(&tx.body));
                 return TxReport {
                     id: Hash::default(),
                     sender: Some(sender),
                     kind,
                     outcome,
-                    fee: fees::cap(&tx.body),
+                    fee,
                 };
             }
         };
         use qwill_runtime_api::outcome as ran;
         let outcome = match (applied.outcome, effect) {
-            (ran::REJECTED, _) => {
+            // A refusal after the call ran would hide what the call did:
+            // report the call, and the fee that stood (QW-27).
+            (ran::REJECTED, None) => {
                 let error = status_error(applied.status, applied.a, applied.b)
                     .unwrap_or(Error::Runtime("refused without a reason".into()));
                 return rejected(Some(sender), error);

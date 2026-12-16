@@ -35,7 +35,7 @@ use qwill_contracts::{Address, Asset};
 use qwill_runtime_api as api;
 use qwill_rv::{Config, Costs, Ctx, Flow, Machine};
 use qwill_vm::Vm;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// The runtime every chain starts with. Rebuild with `runtime/build.sh`.
@@ -581,6 +581,9 @@ impl<'a> Host<'a> {
                     .expect("length");
                 let args = api::CallArgs::from_bytes(&raw);
                 let input = cx.read(args.input_ptr, args.input_len)?.to_vec();
+                // No sender (END_BLOCK): refuse before the savepoint
+                // commits anything (QW-27).
+                self.sender()?;
                 self.savepoint()?;
                 let (sender, world) = self.sender()?;
                 let value: Vec<(Asset, u128)> = if args.with_value {
@@ -623,6 +626,9 @@ impl<'a> Host<'a> {
                 let args = api::DeployArgs::from_bytes(&raw);
                 let code = cx.read(args.code_ptr, args.code_len)?.to_vec();
                 let init = cx.read(args.init_ptr, args.init_len)?.to_vec();
+                // No sender (END_BLOCK): refuse before the savepoint
+                // commits anything (QW-27).
+                self.sender()?;
                 self.savepoint()?;
                 let (sender, world) = self.sender()?;
                 let outcome = match world.contracts.deploy_program_tx(
@@ -656,6 +662,9 @@ impl<'a> Host<'a> {
                 self.finish_effect(cx, outcome)?;
             }
             nr::LEAVE => {
+                // No sender (END_BLOCK): refuse before the savepoint
+                // commits anything (QW-27).
+                self.sender()?;
                 self.savepoint()?;
                 let (sender, world) = self.sender()?;
                 let outcome = match world.seats.request_exit(sender, world.slot) {
@@ -723,13 +732,17 @@ pub struct Activation {
 }
 
 /// The upgrade vote. One proposal at a time: proposed by a seat holder,
-/// approved by more than two thirds of the seats voting, run from the start
-/// of an epoch at least `UPGRADE_DELAY_EPOCHS` later. An unapproved proposal
-/// lapses after `UPGRADE_VOTE_EPOCHS`.
+/// approved by more than two thirds of the validators voting, run from the
+/// start of an epoch at least `UPGRADE_DELAY_EPOCHS` later. An unapproved
+/// proposal lapses after `UPGRADE_VOTE_EPOCHS`, and its proposer then waits
+/// as long again before it may propose another (QW-19).
 #[derive(Debug, Default, Clone)]
 pub struct Upgrades {
     open: Option<Proposal>,
     history: Vec<Activation>,
+    /// Proposers whose proposal lapsed, and the first slot they may propose
+    /// again: one validator cannot keep the single slot occupied.
+    cooling: BTreeMap<Address, u64>,
 }
 
 impl Upgrades {
@@ -749,9 +762,13 @@ impl Upgrades {
                 .proposed_at
                 .saturating_add(UPGRADE_VOTE_EPOCHS * SLOTS_PER_EPOCH);
             if open.activates_at.is_none() && slot >= deadline {
+                let wait = UPGRADE_VOTE_EPOCHS * SLOTS_PER_EPOCH;
+                self.cooling
+                    .insert(open.proposer, deadline.saturating_add(wait));
                 self.open = None;
             }
         }
+        self.cooling.retain(|_, until| slot < *until);
     }
 
     /// A validator proposes `code`. The node calls this itself, never the
@@ -773,6 +790,11 @@ impl Upgrades {
         }
         if self.open.is_some() {
             return refused("a runtime proposal is already open");
+        }
+        if let Some(until) = self.cooling.get(&who) {
+            return Err(Error::UpgradeRefused(format!(
+                "your last proposal lapsed unapproved; you may propose again from slot {until}"
+            )));
         }
         let runtime = Runtime::load(code)?;
         if runtime.version() <= current {

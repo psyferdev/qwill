@@ -61,6 +61,8 @@ pub enum Error {
     #[error("the validator set is full ({0} seats)")]
     SetFull(usize),
 
+    #[error("this seat starts voting at slot {joins_at}; its key can change after that")]
+    SeatNotLiveYet { joins_at: u64 },
     #[error("{limit} new seats already join at slot {first_slot}; apply for a later epoch")]
     EpochFull { first_slot: u64, limit: usize },
     #[error("{0} already holds a seat")]

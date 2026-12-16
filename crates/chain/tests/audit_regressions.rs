@@ -509,3 +509,96 @@ fn qw12_padding_a_block_does_not_take_the_others_reward() {
         "others got {padded_share}, {empty_share} in an empty block"
     );
 }
+
+#[test]
+fn qw18_a_seat_cannot_rotate_its_way_in_mid_epoch() {
+    let (mut chain, mut vs) = testnet(4, 6);
+    let (mut joiner, bytes) =
+        Validator::new_joining("joiner", &[42; 32], 6, SLOTS_PER_EPOCH, chain.chain_id()).unwrap();
+    fund(&mut chain, &mut vs, joiner.address, 1_000_000_000);
+    run_block(&mut chain, &mut vs, vec![Tx::Announce(bytes)]);
+    assert!(chain.seats.holds(joiner.address));
+    // The trick: "rotate" the pending first key to one live in a few slots.
+    let now = chain.next_slot();
+    let Some(qwill_chain::Action::Announce(rotation)) =
+        joiner.rotate_now(now - 2, chain.chain_id()).unwrap()
+    else {
+        panic!("a rotation")
+    };
+    let done = run_block(&mut chain, &mut vs, vec![Tx::Announce(rotation)]);
+    assert!(
+        matches!(&done.txs[0].outcome, TxOutcome::Rejected { reason } if reason.contains("starts voting")),
+        "{:?}",
+        done.txs[0].outcome
+    );
+    assert_eq!(
+        chain.validators(now + 10).len(),
+        4,
+        "no one joined mid-epoch"
+    );
+}
+
+#[test]
+fn qw20_a_founder_named_twice_is_refused() {
+    let mut start = Genesis::new(Network::Testnet);
+    let (_, first) =
+        Validator::new("alice", &[1; 32], 4, Behavior::Steady, Network::Testnet).unwrap();
+    // The same account again, with its next announcement number.
+    let scheme = qwill_crypto::schemes::ml_dsa::DEFAULT_BACKEND;
+    let mut identity = scheme.generate_from_seed(&[1; 32]).unwrap();
+    let (_, key) = qwill_votes::VoteKey::generate(4, qwill_votes::MemoryStore::default()).unwrap();
+    let again = qwill_chain::build_announcement(
+        qwill_chain::ChainId::founding(Network::Testnet),
+        scheme,
+        &mut *identity,
+        2,
+        0,
+        &key,
+    )
+    .unwrap();
+    start.founders = vec![first, again];
+    let refused = Chain::from_genesis(&start);
+    assert!(
+        matches!(&refused, Err(qwill_chain::Error::BadGenesis(why)) if why.contains("twice")),
+        "{:?}",
+        refused.err()
+    );
+}
+
+#[test]
+fn qw19_a_lapsed_proposer_waits_before_proposing_again() {
+    let (mut chain, mut vs) = testnet(4, 14);
+    let propose = |chain: &mut Chain, vs: &mut Vec<Validator>| {
+        let tx = signed(
+            &mut vs[0],
+            chain,
+            Body::ProposeRuntime { code: V2.to_vec() },
+        );
+        run_block(chain, vs, vec![tx]).txs[0].outcome.clone()
+    };
+    assert!(matches!(
+        propose(&mut chain, &mut vs),
+        TxOutcome::Proposed { .. }
+    ));
+    // Nobody approves; it lapses after two epochs.
+    let lapse = chain.next_slot() + 2 * SLOTS_PER_EPOCH;
+    while chain.next_slot() < lapse {
+        chain.skip_slot();
+    }
+    match propose(&mut chain, &mut vs) {
+        TxOutcome::Failed { reason, .. } => assert!(reason.contains("lapsed"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+    // Others are not held up.
+    let tx = signed(
+        &mut vs[1],
+        &chain,
+        Body::ProposeRuntime { code: V2.to_vec() },
+    );
+    let done = run_block(&mut chain, &mut vs, vec![tx]);
+    assert!(
+        matches!(done.txs[0].outcome, TxOutcome::Proposed { .. }),
+        "{:?}",
+        done.txs[0].outcome
+    );
+}
