@@ -4,7 +4,7 @@
 //! ```text
 //! announcement = [ seq: 4 ][ activation slot: 8 ][ new vote key: 33 ][ identity signature ]
 //!                                                                    (scheme id, public key, signature)
-//! signed bytes = "qwill/rotate/v0" || seq || activation slot || new vote key
+//! signed bytes = "qwill/rotate/v1" || network || genesis id || seq || activation slot || new vote key
 //! ```
 //!
 //! Dev notes:
@@ -28,6 +28,7 @@
 
 use crate::address::address_of;
 use crate::error::{Error, Result};
+use crate::network::ChainId;
 use crate::settings::ANNOUNCE_DOMAIN;
 use qwill_contracts::Address;
 use qwill_crypto::{wire, Scheme, Signer};
@@ -49,6 +50,7 @@ pub struct Verified {
 
 /// Builds and signs an announcement with the account's identity key.
 pub fn build(
+    chain: ChainId,
     scheme: &dyn Scheme,
     identity: &mut dyn Signer,
     seq: u32,
@@ -56,13 +58,14 @@ pub fn build(
     vote_key: &PublicKey,
 ) -> Result<Vec<u8>> {
     let header = header(seq, activation_slot, vote_key);
-    let signature = identity.sign(&signed_bytes(&header))?;
+    let signature = identity.sign(&signed_bytes(chain, &header))?;
     let wire = wire::encode(scheme, &identity.public_key(), &signature);
     Ok([header, wire].concat())
 }
 
-/// Checks the signature and returns what the announcement says.
-pub fn verify(bytes: &[u8]) -> Result<Verified> {
+/// Checks the signature, for `chain`, and returns what the announcement says.
+/// One signed for another network or chain fails here (QW-11).
+pub fn verify(chain: ChainId, bytes: &[u8]) -> Result<Verified> {
     if bytes.len() <= HEADER_LEN {
         return Err(Error::Malformed("announcement"));
     }
@@ -72,7 +75,7 @@ pub fn verify(bytes: &[u8]) -> Result<Verified> {
     if !scheme.quantum_safe() {
         return Err(Error::WeakScheme(scheme.name()));
     }
-    scheme.verify(public_key, &signed_bytes(header), signature)?;
+    scheme.verify(public_key, &signed_bytes(chain, header), signature)?;
 
     let vote_key =
         PublicKey::from_bytes(&header[12..]).map_err(|error| Error::VoteKey(error.to_string()))?;
@@ -84,6 +87,19 @@ pub fn verify(bytes: &[u8]) -> Result<Verified> {
     })
 }
 
+/// What an announcement says, without its signature: the signer's scheme and
+/// public key, then the header. Signatures are randomized, so this, not the
+/// raw bytes, is what a genesis id is made from (`Genesis::id`). `None` if
+/// the bytes are not even shaped like an announcement.
+pub(crate) fn content(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() <= HEADER_LEN {
+        return None;
+    }
+    let (header, wire_bytes) = bytes.split_at(HEADER_LEN);
+    let (scheme, public_key, _signature) = wire::parse(wire_bytes).ok()?;
+    Some([&[scheme.id()][..], public_key, header].concat())
+}
+
 fn header(seq: u32, activation_slot: u64, vote_key: &PublicKey) -> Vec<u8> {
     let mut out = Vec::with_capacity(HEADER_LEN);
     out.extend_from_slice(&seq.to_le_bytes());
@@ -92,6 +108,6 @@ fn header(seq: u32, activation_slot: u64, vote_key: &PublicKey) -> Vec<u8> {
     out
 }
 
-fn signed_bytes(header: &[u8]) -> Vec<u8> {
-    [ANNOUNCE_DOMAIN, header].concat()
+fn signed_bytes(chain: ChainId, header: &[u8]) -> Vec<u8> {
+    [ANNOUNCE_DOMAIN, &chain.to_bytes(), header].concat()
 }

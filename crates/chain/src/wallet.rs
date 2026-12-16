@@ -14,7 +14,7 @@
 use crate::address::address_of;
 use crate::announce;
 use crate::error::Result;
-use crate::network::Network;
+use crate::network::ChainId;
 use crate::tx::{Body, SignedTx};
 use qwill_contracts::Address;
 use qwill_crypto::schemes::ml_dsa::DEFAULT_BACKEND;
@@ -40,13 +40,18 @@ impl Wallet {
     /// Signs an announcement of `vote_key` (see `announce.rs`): how a
     /// founding validator is named in a genesis file (`activation_slot` 0),
     /// and how an account applies for a seat or rotates its key later.
+    ///
+    /// `chain` is the chain it is for: `ChainId::founding(network)` for a
+    /// founder in a genesis file, the running chain's id otherwise.
     pub fn announce(
         &mut self,
+        chain: ChainId,
         seq: u32,
         activation_slot: u64,
         vote_key: &PublicKey,
     ) -> Result<Vec<u8>> {
         announce::build(
+            chain,
             DEFAULT_BACKEND,
             &mut *self.identity,
             seq,
@@ -70,8 +75,8 @@ impl Wallet {
         ))
     }
 
-    /// Signs a transaction, for `network`, as this wallet's account.
-    pub fn sign_tx(&mut self, network: Network, nonce: u64, body: Body) -> Result<SignedTx> {
-        SignedTx::sign(network, DEFAULT_BACKEND, &mut *self.identity, nonce, body)
+    /// Signs a transaction, for `chain`, as this wallet's account.
+    pub fn sign_tx(&mut self, chain: ChainId, nonce: u64, body: Body) -> Result<SignedTx> {
+        SignedTx::sign(chain, DEFAULT_BACKEND, &mut *self.identity, nonce, body)
     }
 }

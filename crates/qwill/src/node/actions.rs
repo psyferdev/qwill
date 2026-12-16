@@ -267,6 +267,11 @@ fn account_info(node: &Node, request: &Request) -> Reply {
         .flag("ok", true)
         .str("network", node.net.network().name())
         .num("network_id", u64::from(node.net.network().id()))
+        // What a wallet signs for, with the network (QW-11): the genesis id.
+        .str(
+            "chain",
+            &crate::hex::encode(&node.net.chain().chain_id().genesis),
+        )
         .num("slot", node.net.chain().next_slot())
         .str("address", &address.to_string())
         .big("balance", ledger.balance(address))

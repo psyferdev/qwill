@@ -78,16 +78,43 @@ impl<S: StateStore> VoteKey<S> {
     /// Creates a key with `2^height` slots and saves it to `store`.
     ///
     /// Cost grows with `2^height`, spread over all CPU cores.
-    pub fn generate(height: u8, mut store: S) -> Result<(Self, PublicKey)> {
-        check_height(height)?;
-
+    pub fn generate(height: u8, store: S) -> Result<(Self, PublicKey)> {
         let mut pk_seed = [0u8; N];
         let mut seed = [0u8; SEED_LEN];
         OsRng
             .try_fill_bytes(&mut pk_seed)
             .map_err(|_| Error::Random)?;
         OsRng.try_fill_bytes(&mut seed).map_err(|_| Error::Random)?;
+        Self::from_seeds(height, pk_seed, seed, store)
+    }
 
+    /// Makes the key `master` always gives, for a test network that must be
+    /// rebuilt exactly (a devnet replaying its journal: its genesis names
+    /// its founders' first vote keys).
+    ///
+    /// Anyone holding `master` can make this key again and sign any of its
+    /// slots, so there is no forward security: never use it for a key that
+    /// guards value. Real validators use `generate`.
+    pub fn from_master_seed(height: u8, master: &[u8; 32], store: S) -> Result<(Self, PublicKey)> {
+        use sha3::digest::{ExtendableOutput, Update, XofReader};
+        let mut xof = sha3::Shake256::default();
+        xof.update(b"qwill/votes/derived-key/v1\0");
+        xof.update(master);
+        let mut reader = xof.finalize_xof();
+        let mut pk_seed = [0u8; N];
+        let mut seed = [0u8; SEED_LEN];
+        reader.read(&mut pk_seed);
+        reader.read(&mut seed);
+        Self::from_seeds(height, pk_seed, seed, store)
+    }
+
+    fn from_seeds(
+        height: u8,
+        pk_seed: Node,
+        mut seed: Seed,
+        mut store: S,
+    ) -> Result<(Self, PublicKey)> {
+        check_height(height)?;
         let material = build_material(height, pk_seed, &seed);
         let secret = SecretState::from_parts(0, seed);
         seed.zeroize();

@@ -190,7 +190,7 @@ fn send_runtime_tx(options: &Options, body: Body) -> Result<()> {
     let me = account_at(&options.node, &wallet.address.to_string())?;
     same_network(options, &me.network)?;
     let fee = qwill_chain::fee_cap(&body);
-    let signed = wallet.sign_tx(options.network, me.nonce, body)?;
+    let signed = wallet.sign_tx(me.chain(options.network), me.nonce, body)?;
     let tx = Tx::Signed(signed);
     ask_ok(
         &options.node,
@@ -730,7 +730,7 @@ fn call(options: &Options) -> Result<()> {
         }
     };
     let fee = qwill_chain::fee_cap(&body);
-    let signed = wallet.sign_tx(options.network, me.nonce, body)?;
+    let signed = wallet.sign_tx(me.chain(options.network), me.nonce, body)?;
     let tx = Tx::Signed(signed);
     ask_ok(
         &options.node,
@@ -789,7 +789,7 @@ fn deploy(options: &Options) -> Result<()> {
         init,
     };
     let fee = qwill_chain::fee_cap(&body);
-    let signed = wallet.sign_tx(options.network, me.nonce, body)?;
+    let signed = wallet.sign_tx(me.chain(options.network), me.nonce, body)?;
     let tx = Tx::Signed(signed);
     ask_ok(
         &options.node,

@@ -28,6 +28,9 @@ import {
 
 export const FIXTURES = new URL('../../crates/chain/tests/fixtures/', import.meta.url);
 
+/** The genesis id every vector signs for (the Rust side uses the same). */
+export const VECTOR_GENESIS = 'c0'.repeat(32);
+
 /** The seed every vector uses: bytes 0, 1, 2, ... 31. */
 export const SEED = Uint8Array.from({ length: 32 }, (_, i) => i);
 
@@ -46,6 +49,7 @@ export function readVector(name: string): Record<string, string> {
 export function requestOf(vector: Record<string, string>): TransferRequest {
   return parseTransferParams({
     network: vector.network,
+    genesis: vector.genesis,
     nonce: vector.nonce,
     coin: vector.coin,
     to: vector.to,
@@ -58,6 +62,7 @@ export function makeSnapVector(): string {
   const identity = identityFromSeed(SEED);
   const fields = {
     network: 'testnet',
+    genesis: VECTOR_GENESIS,
     nonce: '3',
     coin: 'native',
     to: `0x${'ab'.repeat(20)}`,
@@ -71,6 +76,7 @@ export function makeSnapVector(): string {
     `seed=${bytesToHex(SEED)}`,
     `address=${identity.address}`,
     `network=${fields.network}`,
+    `genesis=${fields.genesis}`,
     `nonce=${fields.nonce}`,
     `coin=${fields.coin}`,
     `to=${fields.to}`,
@@ -97,8 +103,8 @@ export function makeCallVector(spaces: string): string {
   const identity = identityFromSeed(SEED);
   const create = spaceCreateInput('tree house', '<p>hello there</p>', 'console.log(1)', 'p{color:teal}');
   const set = spaceSetInput(7n, 'note', 'hello');
-  const one = signBody(identity, 'testnet', 4n, encodeCallBody(spaces, 150_000n, create), { deterministic: true });
-  const two = signBody(identity, 'mainnet', 5n, encodeCallBody(spaces, 20_000n, set), { deterministic: true });
+  const one = signBody(identity, 'testnet', VECTOR_GENESIS, 4n, encodeCallBody(spaces, 150_000n, create), { deterministic: true });
+  const two = signBody(identity, 'mainnet', VECTOR_GENESIS, 5n, encodeCallBody(spaces, 20_000n, set), { deterministic: true });
   return [
     `address=${identity.address}`,
     `contract=${spaces}`,
@@ -108,8 +114,8 @@ export function makeCallVector(spaces: string): string {
     `set_input=${bytesToHex(set)}`,
     `set_tx=${two.tx}`,
     `set_id=${txId(two.tx)}`,
-    `deploy_tx=${signBody(identity, 'testnet', 6n, encodeDeployBody(9n, 50_000n, DEPLOY_CODE, Uint8Array.of(7, 7)), { deterministic: true }).tx}`,
-    `callwith_tx=${signBody(identity, 'testnet', 7n, encodeCallWithBody(spaces, 30_000n, [{ coin: 'native', amount: 2_500_000n }], Uint8Array.of(1, 2)), { deterministic: true }).tx}`,
+    `deploy_tx=${signBody(identity, 'testnet', VECTOR_GENESIS, 6n, encodeDeployBody(9n, 50_000n, DEPLOY_CODE, Uint8Array.of(7, 7)), { deterministic: true }).tx}`,
+    `callwith_tx=${signBody(identity, 'testnet', VECTOR_GENESIS, 7n, encodeCallWithBody(spaces, 30_000n, [{ coin: 'native', amount: 2_500_000n }], Uint8Array.of(1, 2)), { deterministic: true }).tx}`,
     `contract_message=${bytesToHex(CONTRACT_MESSAGE)}`,
     `contract_signature=${signContractMessage(identity, CONTRACT_MESSAGE, { deterministic: true })}`,
     '',

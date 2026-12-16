@@ -8,8 +8,8 @@
 //!   that quote it too.
 
 use qwill_chain::{
-    Allocation, Behavior, Body, Chain, Coin, Config, Devnet, Error, Genesis, Network, SlotResult,
-    Tx, Validator, Wallet, COIN_UNIT, MAINNET_ALLOCATION, MAINNET_HALVING_SLOTS,
+    Allocation, Behavior, Body, Chain, ChainId, Coin, Config, Devnet, Error, Genesis, Network,
+    SlotResult, Tx, Validator, Wallet, COIN_UNIT, MAINNET_ALLOCATION, MAINNET_HALVING_SLOTS,
     MAINNET_REWARD_PER_SEAT, MAINNET_SEAT_BOND, MAINNET_SUPPLY, MIN_SEATS, REWARD_PER_SEAT,
     SLOTS_PER_YEAR,
 };
@@ -17,7 +17,7 @@ use qwill_contracts::Address;
 
 const HEIGHT: u8 = 4;
 
-fn founders(count: usize) -> Vec<Vec<u8>> {
+fn founders(network: Network, count: usize) -> Vec<Vec<u8>> {
     (0..count)
         .map(|i| {
             Validator::new(
@@ -25,6 +25,7 @@ fn founders(count: usize) -> Vec<Vec<u8>> {
                 &[i as u8 + 1; 32],
                 HEIGHT,
                 Behavior::Steady,
+                network,
             )
             .unwrap()
             .1
@@ -36,7 +37,7 @@ fn founders(count: usize) -> Vec<Vec<u8>> {
 /// it can lock it), and the rest goes to one other address.
 fn mainnet(founder_count: usize, total: u128) -> Genesis {
     let mut genesis = Genesis::new(Network::Mainnet);
-    genesis.founders = founders(founder_count);
+    genesis.founders = founders(Network::Mainnet, founder_count);
     let bonds = MAINNET_SEAT_BOND * founder_count as u128;
     if total >= bonds {
         for who in genesis.founder_accounts().unwrap() {
@@ -134,7 +135,7 @@ fn a_mainnet_founder_without_its_bond_is_refused() {
 
 #[test]
 fn testnet_founders_get_their_bond_made_for_them() {
-    let chain = Chain::new(&founders(4)).unwrap();
+    let chain = Chain::new(&founders(Network::Testnet, 4)).unwrap();
     assert_eq!(
         chain.ledger.issued(),
         4 * Network::Testnet.params().seat_bond
@@ -152,7 +153,7 @@ fn mainnet_needs_enough_founders_to_survive_one_silent_one() {
 #[test]
 fn an_allocation_of_zero_is_refused_on_either_network() {
     let mut genesis = Genesis::new(Network::Testnet);
-    genesis.founders = founders(4);
+    genesis.founders = founders(Network::Testnet, 4);
     genesis.allocations.push(Allocation {
         label: "nothing".into(),
         coin: Coin::Native,
@@ -340,8 +341,14 @@ fn a_testnet_transaction_is_refused_by_a_mainnet_chain() {
         to: Address([1; 20]),
         amount: 1,
     };
-    let for_testnet = wallet.sign_tx(Network::Testnet, 0, body.clone()).unwrap();
-    let for_mainnet = wallet.sign_tx(Network::Mainnet, 0, body).unwrap();
+    let for_testnet = wallet
+        .sign_tx(
+            ChainId::new(Network::Testnet, chain.chain_id().genesis),
+            0,
+            body.clone(),
+        )
+        .unwrap();
+    let for_mainnet = wallet.sign_tx(chain.chain_id(), 0, body).unwrap();
     // It holds nothing, so even a right signature is refused for the fee: the
     // difference is WHICH reason. A wrong-network signature never gets that far.
     let wrong = chain.admit(0, &Tx::Signed(for_testnet), &mut Default::default());
@@ -361,7 +368,7 @@ fn hex(bytes: &[u8]) -> String {
 
 #[test]
 fn a_genesis_file_reads_back_to_the_same_genesis() {
-    let originals = founders(4);
+    let originals = founders(Network::Mainnet, 4);
     let mut text = String::from("# a comment\nnetwork mainnet\n\n");
     for f in &originals {
         text += &format!("founder {}\n", hex(f));

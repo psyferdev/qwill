@@ -202,7 +202,7 @@ impl Devnet {
                 };
             let seed = key_seed(config.secret.as_ref(), "qwill/devnet/v0", name);
             let (validator, announcement) =
-                Validator::new(name, &seed, config.key_height, behavior)?;
+                Validator::new(name, &seed, config.key_height, behavior, config.network)?;
             validators.push(validator);
             genesis.push(announcement);
         }
@@ -467,7 +467,7 @@ impl Devnet {
         if self.mempool.len() >= MAX_MEMPOOL {
             return Err(Error::MempoolFull(self.mempool.len()));
         }
-        let network = self.network();
+        let chain = self.chain.chain_id();
         let nonce = self.next_nonce(name)?;
         let sender = self
             .address_of(name)
@@ -478,9 +478,9 @@ impl Devnet {
             return Err(Error::CannotPayFee { have, need });
         }
         let signed = if let Some(v) = self.validators.iter_mut().find(|v| v.name == name) {
-            (v.address, v.sign_tx(network, nonce, body)?)
+            (v.address, v.sign_tx(chain, nonce, body)?)
         } else if let Some(w) = self.wallets.iter_mut().find(|w| w.name == name) {
-            (w.address, w.sign_tx(network, nonce, body)?)
+            (w.address, w.sign_tx(chain, nonce, body)?)
         } else {
             return Err(Error::Malformed("account name"));
         };
@@ -504,7 +504,7 @@ impl Devnet {
         if self.mempool.len() >= MAX_MEMPOOL {
             return Err(Error::MempoolFull(self.mempool.len()));
         }
-        let sender = signed.sender(self.network())?;
+        let sender = signed.sender(self.chain.chain_id())?;
         if self
             .system
             .iter()
@@ -554,19 +554,20 @@ impl Devnet {
         if self.mempool.len() >= MAX_MEMPOOL {
             return Err(Error::MempoolFull(self.mempool.len()));
         }
+        let chain = self.chain.chain_id();
         let earliest = self.chain.next_slot() + MIN_ACTIVATION_DELAY + ACTIVATION_SLACK;
         let first_slot = earliest.next_multiple_of(SLOTS_PER_EPOCH);
         self.chain.seats.check_join(first_slot)?;
 
         let bytes = if let Some(validator) = self.validators.iter_mut().find(|v| v.name == name) {
             // It held a seat before: apply again with a fresh vote key.
-            let Action::Announce(bytes) = validator.reapply(first_slot)?;
+            let Action::Announce(bytes) = validator.reapply(first_slot, chain)?;
             bytes
         } else {
             // A wallet applies with its own identity, so its address stays the same.
             let seed = key_seed(self.secret.as_ref(), WALLET_DOMAIN, &name);
             let (applicant, bytes) =
-                Validator::new_joining(&name, &seed, self.key_height, first_slot)?;
+                Validator::new_joining(&name, &seed, self.key_height, first_slot, chain)?;
             self.applicants.retain(|a| a.name != name);
             self.applicants.push(applicant);
             bytes
@@ -600,6 +601,7 @@ impl Devnet {
     /// if one is already on its way.
     pub fn rotate(&mut self, name: &str) -> Result<bool> {
         let slot = self.chain.next_slot();
+        let chain = self.chain.chain_id();
         let validator = self
             .validators
             .iter_mut()
@@ -610,7 +612,7 @@ impl Devnet {
         if !self.chain.seats.holds(validator.address) {
             return Err(Error::NoSeat(validator.address));
         }
-        match validator.rotate_now(slot)? {
+        match validator.rotate_now(slot, chain)? {
             Some(Action::Announce(bytes)) => {
                 self.mempool.push(Tx::Announce(bytes));
                 self.inputs.push(Input::Rotate(name.to_string()));
@@ -746,13 +748,14 @@ impl Devnet {
     fn housekeeping(&mut self, slot: u64) {
         // An application whose epoch has come and gone without being accepted is dead.
         self.applicants.retain(|a| a.key_span().0 > slot);
+        let chain = self.chain.chain_id();
         for validator in &mut self.validators {
             // Only a seat holder keeps its vote key fresh; one that left would
             // have its rotation refused as a new application.
             if !self.chain.seats.holds(validator.address) {
                 continue;
             }
-            if let Ok((_, actions)) = validator.maintain(slot) {
+            if let Ok((_, actions)) = validator.maintain(slot, chain) {
                 for action in actions {
                     match action {
                         Action::Announce(bytes) => self.mempool.push(Tx::Announce(bytes)),
@@ -782,7 +785,7 @@ impl Devnet {
             } else if let Tx::Announce(bytes) = &tx {
                 // Refused (too late, say): tell the validator, so it keeps its
                 // current key and announces again.
-                if let Ok(verified) = crate::announce::verify(bytes) {
+                if let Ok(verified) = crate::announce::verify(self.chain.chain_id(), bytes) {
                     if let Some(v) = self
                         .validators
                         .iter_mut()
@@ -867,11 +870,11 @@ impl Devnet {
 
     /// The same, for any address.
     pub fn next_nonce_of(&self, address: Address) -> u64 {
-        let network = self.network();
+        let chain = self.chain.chain_id();
         let waiting = self
             .mempool
             .iter()
-            .filter(|tx| matches!(tx, Tx::Signed(s) if s.sender(network).ok() == Some(address)))
+            .filter(|tx| matches!(tx, Tx::Signed(s) if s.sender(chain).ok() == Some(address)))
             .count() as u64;
         self.chain.ledger.nonce(address) + waiting
     }

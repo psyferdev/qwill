@@ -4,7 +4,8 @@
 //! run the same code paths as the devnet.
 
 use qwill_chain::{
-    address_of, build_announcement, Error, VoteKeys, MAX_KEYS_KEPT, MIN_ACTIVATION_DELAY,
+    address_of, build_announcement, ChainId, Error, Network, VoteKeys, MAX_KEYS_KEPT,
+    MIN_ACTIVATION_DELAY,
 };
 use qwill_contracts::Address;
 use qwill_crypto::schemes::ml_dsa::DEFAULT_BACKEND;
@@ -16,6 +17,10 @@ use qwill_votes::{MemoryStore, PublicKey, VoteKey};
 const HEIGHT: u8 = 4;
 const SLOTS: u64 = 1 << HEIGHT;
 const MESSAGE: &[u8] = b"the thing being voted on";
+/// The chain these tests run on, once it exists.
+const CHAIN: ChainId = ChainId::new(Network::Testnet, [7; 32]);
+/// What a founder in its genesis file signs for.
+const FOUNDING: ChainId = ChainId::founding(Network::Testnet);
 
 /// A test account: an identity key plus a counter for announcement numbers.
 struct Account {
@@ -30,8 +35,27 @@ impl Account {
         Self { identity, address }
     }
 
+    /// An announcement on the running chain.
     fn announce(&mut self, seq: u32, activation: u64, key: &PublicKey) -> Vec<u8> {
-        build_announcement(DEFAULT_BACKEND, &mut *self.identity, seq, activation, key).unwrap()
+        self.announce_for(CHAIN, seq, activation, key)
+    }
+
+    fn announce_for(
+        &mut self,
+        chain: ChainId,
+        seq: u32,
+        activation: u64,
+        key: &PublicKey,
+    ) -> Vec<u8> {
+        build_announcement(
+            chain,
+            DEFAULT_BACKEND,
+            &mut *self.identity,
+            seq,
+            activation,
+            key,
+        )
+        .unwrap()
     }
 }
 
@@ -49,8 +73,8 @@ fn vote(key: &mut VoteKey<MemoryStore>, first_slot: u64, slot: u64) -> Vec<u8> {
 fn with_validator(account: &mut Account) -> (VoteKeys, VoteKey<MemoryStore>) {
     let (key, public) = vote_key();
     let mut registry = VoteKeys::default();
-    let bytes = account.announce(1, 0, &public);
-    let accepted = registry.announce_genesis(&bytes).unwrap();
+    let bytes = account.announce_for(FOUNDING, 1, 0, &public);
+    let accepted = registry.announce_genesis(Network::Testnet, &bytes).unwrap();
     assert!(accepted.joined);
     assert_eq!(accepted.account, account.address);
     (registry, key)
@@ -126,7 +150,7 @@ fn a_new_key_takes_over_exactly_at_its_activation_slot() {
     let now = 2;
     let activation = now + MIN_ACTIVATION_DELAY;
     let bytes = alice.announce(2, activation, &public);
-    let accepted = registry.announce(now, &bytes).unwrap();
+    let accepted = registry.announce(CHAIN, now, &bytes).unwrap();
     assert!(!accepted.joined);
     assert_eq!(accepted.first_slot, activation);
     assert_eq!(registry.pending(now), vec![(alice.address, activation)]);
@@ -162,7 +186,7 @@ fn an_announcement_that_is_too_soon_is_refused() {
     let too_early = now + MIN_ACTIVATION_DELAY - 1;
     let bytes = alice.announce(2, too_early, &public);
     assert_eq!(
-        registry.announce(now, &bytes),
+        registry.announce(CHAIN, now, &bytes),
         Err(Error::TooSoon {
             earliest: now + MIN_ACTIVATION_DELAY,
             got: too_early
@@ -180,7 +204,7 @@ fn announcement_numbers_must_count_up_by_one() {
     for wrong in [1, 3] {
         let bytes = alice.announce(wrong, activation, &public);
         assert_eq!(
-            registry.announce(2, &bytes),
+            registry.announce(CHAIN, 2, &bytes),
             Err(Error::BadSequence {
                 expected: 2,
                 got: wrong
@@ -188,10 +212,10 @@ fn announcement_numbers_must_count_up_by_one() {
         );
     }
     let bytes = alice.announce(2, activation, &public);
-    registry.announce(2, &bytes).unwrap();
+    registry.announce(CHAIN, 2, &bytes).unwrap();
     // Sending the same one again is a replay.
     assert!(matches!(
-        registry.announce(3, &bytes),
+        registry.announce(CHAIN, 3, &bytes),
         Err(Error::BadSequence { .. })
     ));
 }
@@ -205,10 +229,10 @@ fn a_pending_key_can_be_replaced_before_it_goes_live() {
     let activation = 2 + MIN_ACTIVATION_DELAY + 2;
 
     registry
-        .announce(2, &alice.announce(2, activation, &first_public))
+        .announce(CHAIN, 2, &alice.announce(2, activation, &first_public))
         .unwrap();
     registry
-        .announce(3, &alice.announce(3, activation, &second_public))
+        .announce(CHAIN, 3, &alice.announce(3, activation, &second_public))
         .unwrap();
 
     let signature = vote(&mut second, activation, activation);
@@ -230,7 +254,7 @@ fn only_the_identity_owner_can_announce_for_an_account() {
 
     // Mallory signs an announcement: it creates HER validator, not alice's.
     let bytes = mallory.announce(1, 20, &public);
-    let accepted = registry.announce(2, &bytes).unwrap();
+    let accepted = registry.announce(CHAIN, 2, &bytes).unwrap();
     assert_eq!(accepted.account, mallory.address);
     assert_ne!(accepted.account, alice.address);
     assert_eq!(registry.seq(alice.address), 1);
@@ -243,10 +267,10 @@ fn a_tampered_announcement_is_refused() {
     let (_, public) = vote_key();
     let mut bytes = alice.announce(2, 2 + MIN_ACTIVATION_DELAY, &public);
     bytes[20] ^= 1; // inside the vote key
-    assert!(registry.announce(2, &bytes).is_err());
+    assert!(registry.announce(CHAIN, 2, &bytes).is_err());
     bytes.truncate(10);
     assert_eq!(
-        registry.announce(2, &bytes),
+        registry.announce(CHAIN, 2, &bytes),
         Err(Error::Malformed("announcement"))
     );
 }
@@ -257,9 +281,9 @@ fn accounts_with_a_quantum_vulnerable_scheme_are_refused() {
     assert!(!ed25519.quantum_safe());
     let mut identity = ed25519.generate().unwrap();
     let (_, public) = vote_key();
-    let bytes = build_announcement(ed25519, &mut *identity, 1, 0, &public).unwrap();
+    let bytes = build_announcement(FOUNDING, ed25519, &mut *identity, 1, 0, &public).unwrap();
     assert!(matches!(
-        VoteKeys::default().announce_genesis(&bytes),
+        VoteKeys::default().announce_genesis(Network::Testnet, &bytes),
         Err(Error::WeakScheme(_))
     ));
 }
@@ -268,9 +292,9 @@ fn accounts_with_a_quantum_vulnerable_scheme_are_refused() {
 fn genesis_keys_must_start_at_slot_zero() {
     let mut alice = Account::new(1);
     let (_, public) = vote_key();
-    let bytes = alice.announce(1, 5, &public);
+    let bytes = alice.announce_for(FOUNDING, 1, 5, &public);
     assert!(matches!(
-        VoteKeys::default().announce_genesis(&bytes),
+        VoteKeys::default().announce_genesis(Network::Testnet, &bytes),
         Err(Error::TooSoon { .. })
     ));
 }
@@ -286,7 +310,7 @@ fn only_the_newest_few_keys_are_kept() {
         let (_, public) = vote_key();
         let now = n * SLOTS - SLOTS / 2;
         let bytes = alice.announce(n as u32 + 1, n * SLOTS, &public);
-        registry.announce(now, &bytes).unwrap();
+        registry.announce(CHAIN, now, &bytes).unwrap();
     }
     // The newest key is findable; the very first has been forgotten.
     assert!(registry.key_at(alice.address, rotations * SLOTS).is_some());

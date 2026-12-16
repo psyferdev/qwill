@@ -82,7 +82,7 @@ pub use genesis::{Allocation, Genesis};
 pub use hash::{shake, short, Hash};
 pub use journal::Input;
 pub use ledger::{Coin, Ledger};
-pub use network::{Network, Params};
+pub use network::{ChainId, Network, Params};
 pub use report::{
     Finalized, Released, Reward, SlotReport, SlotResult, TxKind, TxOutcome, TxReport,
 };

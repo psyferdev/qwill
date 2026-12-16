@@ -10,7 +10,7 @@
 //! If one of these fails, a Snap-signed transaction would be refused by a
 //! real node: the Snap and the chain disagree about the bytes.
 
-use qwill_chain::{Body, Coin, Network, SignedTx, Tx, Wallet};
+use qwill_chain::{Body, ChainId, Coin, Network, SignedTx, Tx, Wallet};
 use qwill_contracts::Address;
 use std::collections::BTreeMap;
 
@@ -44,6 +44,14 @@ fn vector(name: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// The genesis id both sides sign for (`VECTOR_GENESIS` in the Snap's tests).
+const GENESIS: [u8; 32] = [0xc0; 32];
+
+/// `network` on the vectors' chain.
+fn on(network: Network) -> ChainId {
+    ChainId::new(network, GENESIS)
+}
+
 /// Bytes 0, 1, 2, ... 31: the seed both sides use.
 fn seed() -> [u8; 32] {
     std::array::from_fn(|i| i as u8)
@@ -60,6 +68,11 @@ fn signed(tx: &str) -> SignedTx {
 fn a_transfer_signed_by_the_snap_is_accepted_by_the_chain() {
     let v = vector("snap-vector.txt");
     assert_eq!(v["seed"], hex(&seed()), "both sides must use the same seed");
+    assert_eq!(
+        v["genesis"],
+        hex(&GENESIS),
+        "both sides must sign for the same chain"
+    );
 
     // Same seed, same key, same address.
     let wallet = Wallet::new("snap", &seed()).unwrap();
@@ -67,7 +80,7 @@ fn a_transfer_signed_by_the_snap_is_accepted_by_the_chain() {
 
     // The testnet transfer: decodes, verifies for the testnet, says what the Snap said.
     let tx = signed(&v["tx"]);
-    assert_eq!(tx.sender(Network::Testnet).unwrap(), wallet.address);
+    assert_eq!(tx.sender(on(Network::Testnet)).unwrap(), wallet.address);
     assert_eq!(tx.nonce, 3);
     assert_eq!(
         tx.body,
@@ -79,13 +92,17 @@ fn a_transfer_signed_by_the_snap_is_accepted_by_the_chain() {
     );
     // The chain re-encodes it to exactly the bytes the Snap sent.
     assert_eq!(hex(&Tx::Signed(tx.clone()).encode()), v["tx"]);
-    // The same bytes are not a valid transaction on the other network.
-    assert!(tx.sender(Network::Mainnet).is_err());
+    // The same bytes are not a valid transaction on the other network, nor
+    // on another chain of the same network (QW-11).
+    assert!(tx.sender(on(Network::Mainnet)).is_err());
+    assert!(tx
+        .sender(ChainId::new(Network::Testnet, [0xc1; 32]))
+        .is_err());
 
     // The mainnet transfer verifies for mainnet only.
     let other = signed(&v["mainnet_tx"]);
-    assert_eq!(other.sender(Network::Mainnet).unwrap(), wallet.address);
-    assert!(other.sender(Network::Testnet).is_err());
+    assert_eq!(other.sender(on(Network::Mainnet)).unwrap(), wallet.address);
+    assert!(other.sender(on(Network::Testnet)).is_err());
     assert_eq!(other.nonce, 0);
     assert!(matches!(
         other.body,
@@ -102,7 +119,7 @@ fn make_the_rust_vector() {
     let amount = 250_000u128;
     let tx = wallet
         .sign_tx(
-            Network::Testnet,
+            on(Network::Testnet),
             3,
             Body::Transfer {
                 coin: Coin::Native,
@@ -112,9 +129,10 @@ fn make_the_rust_vector() {
         )
         .unwrap();
     let text = format!(
-        "seed={}\naddress={}\nnetwork=testnet\nnonce=3\ncoin=native\nto={}\namount=0.25\ntx={}\n",
+        "seed={}\naddress={}\nnetwork=testnet\ngenesis={}\nnonce=3\ncoin=native\nto={}\namount=0.25\ntx={}\n",
         hex(&seed()),
         wallet.address,
+        hex(&GENESIS),
         to,
         hex(&Tx::Signed(tx).encode()),
     );
@@ -157,7 +175,7 @@ fn contract_calls_signed_by_the_browser_wallet_are_read_the_same_by_the_chain() 
             panic!("{tx}: expected a signed transaction");
         };
         assert_eq!(
-            signed.sender(network).expect("the signature holds"),
+            signed.sender(on(network)).expect("the signature holds"),
             expected
         );
         let other = if network == Network::Testnet {
@@ -166,7 +184,7 @@ fn contract_calls_signed_by_the_browser_wallet_are_read_the_same_by_the_chain() 
             Network::Testnet
         };
         assert!(
-            signed.sender(other).is_err(),
+            signed.sender(on(other)).is_err(),
             "{tx}: signed for one network only"
         );
         assert_eq!(signed.nonce, nonce);
@@ -186,7 +204,7 @@ fn contract_calls_signed_by_the_browser_wallet_are_read_the_same_by_the_chain() 
     let Tx::Signed(deploy) = Tx::decode(&unhex(&vector["deploy_tx"])).expect("decodes") else {
         panic!("expected a signed deploy");
     };
-    assert_eq!(deploy.sender(Network::Testnet).unwrap(), expected);
+    assert_eq!(deploy.sender(on(Network::Testnet)).unwrap(), expected);
     assert_eq!(
         deploy.body,
         Body::Deploy {
@@ -232,7 +250,7 @@ fn calls_with_coins_and_contract_messages_from_the_wallet_are_read_the_same() {
     let Tx::Signed(signed) = Tx::decode(&unhex(&vector["callwith_tx"])).expect("decodes") else {
         panic!("expected a signed transaction");
     };
-    assert_eq!(signed.sender(Network::Testnet).unwrap(), expected);
+    assert_eq!(signed.sender(on(Network::Testnet)).unwrap(), expected);
     let Body::CallWith {
         contract,
         gas_limit,

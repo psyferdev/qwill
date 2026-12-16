@@ -16,10 +16,10 @@ back it up the way you already back up MetaMask, and it never leaves MetaMask.
 | Request (from a connected site) | Result |
 |---|---|
 | `qwill_getAddress` | `{ address, publicKey, scheme }`: your Qwill address |
-| `qwill_signTransfer { network, nonce, coin, to, amount }` | shows a confirmation, then `{ tx, sender }`: the signed transaction as hex |
+| `qwill_signTransfer { network, genesis, nonce, coin, to, amount }` | shows a confirmation, then `{ tx, sender }`: the signed transaction as hex |
 
 The Snap does not send anything. The front end (`crates/qwill/web/snap.js`)
-reads the nonce from the node (`GET /api/account`), asks the Snap to sign, and
+reads the nonce and genesis id from the node (`GET /api/account`), asks the Snap to sign, and
 submits the result (`POST /api/submit`).
 
 - **Every signature needs your approval.** The Snap builds the transaction
@@ -27,8 +27,10 @@ submits the result (`POST /api/submit`).
   recipient, the site that asked). It never signs bytes a site hands it.
 - Only **transfers** of the native coin are supported. A contract call carries
   bytes a person cannot read on a confirmation screen, so it is not signed.
-- `network` is part of what is signed. A testnet transaction is not valid on
-  mainnet, and the confirmation says which one you are approving.
+- `network` and `genesis` (the chain's genesis id, `chain` in the node's
+  `/api/account` answer) are part of what is signed. A transaction is valid
+  on that one chain only: not on the other network, and not on a testnet
+  before or after a reset. The confirmation shows both.
 
 ## Run it (development)
 

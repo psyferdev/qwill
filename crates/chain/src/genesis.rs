@@ -39,7 +39,7 @@ use crate::codec::Put;
 use crate::error::{Error, Result};
 use crate::hash::{shake, Hash};
 use crate::ledger::Coin;
-use crate::network::Network;
+use crate::network::{ChainId, Network};
 use crate::settings::COIN_DECIMALS;
 use qwill_contracts::Address;
 
@@ -74,11 +74,22 @@ impl Genesis {
     }
 
     /// A hash of the whole genesis, in the order it is written. Founders who
-    /// compare this number know they began the same chain.
+    /// compare this number know they began the same chain. With the network
+    /// it is what every signature on the chain is for (`ChainId`).
+    ///
+    /// Each founder counts by what its announcement says (account key, seq,
+    /// first slot, vote key), not by its signature bytes: signatures are
+    /// randomized, and the same genesis must always have the same id (a
+    /// devnet rebuilt from its journal must accept what was signed for it).
     pub fn id(&self) -> Hash {
         let mut put = Put::new().byte(self.network.id());
         for founder in &self.founders {
-            put = put.byte(0).bytes(founder);
+            match announce::content(founder) {
+                Some(content) => put = put.byte(0).bytes(&content),
+                // Not an announcement at all: hash it as it is (the chain
+                // refuses such a genesis anyway).
+                None => put = put.byte(2).bytes(founder),
+            }
         }
         for a in &self.allocations {
             put = put
@@ -105,7 +116,9 @@ impl Genesis {
     pub fn founder_accounts(&self) -> Result<Vec<Address>> {
         self.founders
             .iter()
-            .map(|bytes| announce::verify(bytes).map(|v| v.account))
+            .map(|bytes| {
+                announce::verify(ChainId::founding(self.network), bytes).map(|v| v.account)
+            })
             .collect()
     }
 

@@ -115,8 +115,14 @@ fn validator_set(n: usize, height: u8) -> (Chain, Vec<Validator>) {
     let mut validators = Vec::new();
     let mut start = Genesis::new(Network::Testnet);
     for (i, name) in NAMES.iter().take(n).enumerate() {
-        let (v, first) =
-            Validator::new(name, &[i as u8 + 1; 32], height, Behavior::Steady).unwrap();
+        let (v, first) = Validator::new(
+            name,
+            &[i as u8 + 1; 32],
+            height,
+            Behavior::Steady,
+            Network::Testnet,
+        )
+        .unwrap();
         start.founders.push(first);
         start.allocations.push(Allocation {
             label: "spare".into(),
@@ -134,8 +140,14 @@ fn mainnet() -> Chain {
     let bond = Network::Mainnet.params().seat_bond;
     let mut rest = qwill_chain::MAINNET_SUPPLY;
     for i in 0..4u8 {
-        let (v, first) =
-            Validator::new(NAMES[i as usize], &[i + 1; 32], 4, Behavior::Steady).unwrap();
+        let (v, first) = Validator::new(
+            NAMES[i as usize],
+            &[i + 1; 32],
+            4,
+            Behavior::Steady,
+            Network::Mainnet,
+        )
+        .unwrap();
         start.founders.push(first);
         start.allocations.push(Allocation {
             label: "founder".into(),
@@ -177,7 +189,7 @@ fn run_block(
 
 fn signed(v: &mut Validator, chain: &Chain, body: Body) -> Tx {
     let nonce = chain.ledger.nonce(v.address);
-    Tx::Signed(v.sign_tx(Network::Testnet, nonce, body).unwrap())
+    Tx::Signed(v.sign_tx(chain.chain_id(), nonce, body).unwrap())
 }
 
 fn propose(v: &mut Validator, chain: &Chain, code: &[u8]) -> Tx {
@@ -269,7 +281,7 @@ fn only_voting_seats_take_part() {
     let tx = Tx::Signed(
         outsider
             .sign_tx(
-                Network::Testnet,
+                chain.chain_id(),
                 0,
                 Body::ProposeRuntime { code: V2.to_vec() },
             )
@@ -295,7 +307,7 @@ fn only_voting_seats_take_part() {
     let tx = Tx::Signed(
         outsider
             .sign_tx(
-                Network::Testnet,
+                chain.chain_id(),
                 0,
                 Body::ProposeRuntime { code: V2.to_vec() },
             )

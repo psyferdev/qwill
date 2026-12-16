@@ -12,12 +12,13 @@
 //! - **Only these numbers differ.** Every other rule (fees, utility points,
 //!   quorum, epochs, unbonding) is one set of constants in `settings.rs`, so a
 //!   thing that works on the testnet works the same way on mainnet.
-//! - **Transactions are signed for ONE network** (`Network::id` goes into the
-//!   signed bytes, see `tx.rs`), so a transaction from the testnet cannot be
-//!   replayed on mainnet. Vote and rotation messages are not network-tagged:
-//!   a vote also names its block, which differs between chains, and replaying
-//!   a rotation only repeats what its account asked for. Tag them too before
-//!   a real launch.
+//! - **Signatures are for ONE chain** (`ChainId`: the network and the genesis
+//!   id go into the signed bytes of transactions and key announcements), so
+//!   nothing signed for the testnet, a rehearsal or an earlier reset replays
+//!   on another chain (QW-11). Founder announcements are written into the
+//!   genesis before its id exists, so they name the network and a zero
+//!   genesis; a running chain refuses those. A vote names its block, which
+//!   chains back to the genesis, so votes need no tag of their own.
 //! - **`Params` is passed to the chain, never read from a global**, so tests
 //!   and tools can run either network in one process.
 //! - **Not built:** the mainnet cannot run across machines yet (there is no
@@ -116,5 +117,37 @@ impl Params {
     /// the ones that did.
     pub const fn reward_pool(&self, slot: u64, seats: usize) -> u128 {
         self.reward_per_seat_at(slot) * seats as u128
+    }
+}
+
+/// The chain a signature is for: its network and the id of the genesis it
+/// started from (`Genesis::id`). Two chains of the same network, such as a
+/// testnet before and after a reset, have different ids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChainId {
+    pub network: Network,
+    pub genesis: crate::Hash,
+}
+
+impl ChainId {
+    pub const fn new(network: Network, genesis: crate::Hash) -> Self {
+        Self { network, genesis }
+    }
+
+    /// For a founder's announcement written into a genesis file, before the
+    /// genesis (and so its id) exists. Only a genesis accepts these.
+    pub const fn founding(network: Network) -> Self {
+        Self {
+            network,
+            genesis: [0; 32],
+        }
+    }
+
+    /// What goes into signed bytes: the network byte, then the genesis id.
+    pub fn to_bytes(self) -> [u8; 33] {
+        let mut out = [0; 33];
+        out[0] = self.network.id();
+        out[1..].copy_from_slice(&self.genesis);
+        out
     }
 }

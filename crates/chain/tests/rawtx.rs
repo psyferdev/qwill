@@ -28,8 +28,23 @@ fn wallet() -> Wallet {
     Wallet::new("outside", &[7u8; 32]).expect("wallet")
 }
 
-fn sign(w: &mut Wallet, network: Network, nonce: u64, body: Body) -> SignedTx {
-    w.sign_tx(network, nonce, body).expect("signs")
+/// The chain these transactions are for: `network`, one fixed genesis.
+fn on(network: Network) -> qwill_chain::ChainId {
+    qwill_chain::ChainId::new(network, [0x5a; 32])
+}
+
+fn sign(w: &mut Wallet, chain: qwill_chain::ChainId, nonce: u64, body: Body) -> SignedTx {
+    w.sign_tx(chain, nonce, body).expect("signs")
+}
+
+/// `net`'s own network on `net`'s genesis.
+fn chain_of(net: &Devnet) -> qwill_chain::ChainId {
+    net.chain().chain_id()
+}
+
+/// Another network, same genesis id: what a wrong-network signature names.
+fn other_network(net: &Devnet, network: Network) -> qwill_chain::ChainId {
+    qwill_chain::ChainId::new(network, net.chain().chain_id().genesis)
 }
 
 fn bodies() -> Vec<Body> {
@@ -64,7 +79,7 @@ fn bodies() -> Vec<Body> {
 fn every_kind_of_transaction_survives_a_round_trip() {
     let mut w = wallet();
     for (nonce, body) in bodies().into_iter().enumerate() {
-        let tx = Tx::Signed(sign(&mut w, Network::Testnet, nonce as u64, body));
+        let tx = Tx::Signed(sign(&mut w, on(Network::Testnet), nonce as u64, body));
         assert_eq!(Tx::decode(&tx.encode()).unwrap(), tx);
     }
     let announce = Tx::Announce(vec![9; 40]);
@@ -75,19 +90,23 @@ fn every_kind_of_transaction_survives_a_round_trip() {
 fn a_decoded_transaction_still_verifies() {
     let mut w = wallet();
     let body = bodies().remove(0);
-    let bytes = Tx::Signed(sign(&mut w, Network::Testnet, 0, body)).encode();
+    let bytes = Tx::Signed(sign(&mut w, on(Network::Testnet), 0, body)).encode();
     let Tx::Signed(back) = Tx::decode(&bytes).unwrap() else {
         panic!("a signed transaction");
     };
-    assert_eq!(back.sender(Network::Testnet).unwrap(), w.address);
-    // The same bytes are not a valid mainnet transaction.
-    assert!(back.sender(Network::Mainnet).is_err());
+    assert_eq!(back.sender(on(Network::Testnet)).unwrap(), w.address);
+    // The same bytes are not a valid mainnet transaction, nor one on another
+    // testnet (a reset, or another node's chain; QW-11).
+    assert!(back.sender(on(Network::Mainnet)).is_err());
+    assert!(back
+        .sender(qwill_chain::ChainId::new(Network::Testnet, [0x5b; 32]))
+        .is_err());
 }
 
 #[test]
 fn damaged_input_is_an_error_not_a_panic() {
     let mut w = wallet();
-    let bytes = Tx::Signed(sign(&mut w, Network::Testnet, 0, bodies().remove(0))).encode();
+    let bytes = Tx::Signed(sign(&mut w, on(Network::Testnet), 0, bodies().remove(0))).encode();
     // Every shorter prefix fails.
     for cut in 0..bytes.len() {
         assert!(Tx::decode(&bytes[..cut]).is_err(), "prefix of {cut} bytes");
@@ -135,7 +154,7 @@ fn a_wallet_outside_the_node_can_send() {
 
     let tx = sign(
         &mut w,
-        Network::Testnet,
+        chain_of(&net),
         0,
         Body::Transfer {
             coin: Coin::Native,
@@ -170,7 +189,7 @@ fn several_can_wait_at_once_when_numbered_in_order() {
             amount: 1,
         };
         assert_eq!(net.next_nonce_of(w.address), nonce);
-        net.submit_raw(Tx::Signed(sign(&mut w, Network::Testnet, nonce, body)))
+        net.submit_raw(Tx::Signed(sign(&mut w, chain_of(&net), nonce, body)))
             .unwrap();
     }
     play(&mut net, 2);
@@ -189,7 +208,7 @@ fn the_wrong_number_the_wrong_network_and_no_coins_are_refused() {
     };
 
     // No coins yet, so not even the fee can be covered.
-    let tx = Tx::Signed(sign(&mut w, Network::Testnet, 0, send()));
+    let tx = Tx::Signed(sign(&mut w, chain_of(&net), 0, send()));
     assert!(matches!(
         net.submit_raw(tx),
         Err(Error::CannotPayFee { .. })
@@ -197,7 +216,7 @@ fn the_wrong_number_the_wrong_network_and_no_coins_are_refused() {
 
     funded(&mut net, &w);
     // The wrong transaction number.
-    let tx = Tx::Signed(sign(&mut w, Network::Testnet, 5, send()));
+    let tx = Tx::Signed(sign(&mut w, chain_of(&net), 5, send()));
     assert!(matches!(
         net.submit_raw(tx),
         Err(Error::BadNonce {
@@ -206,8 +225,16 @@ fn the_wrong_number_the_wrong_network_and_no_coins_are_refused() {
         })
     ));
     // Signed for the other network.
-    let tx = Tx::Signed(sign(&mut w, Network::Mainnet, 0, send()));
+    let tx = Tx::Signed(sign(
+        &mut w,
+        other_network(&net, Network::Mainnet),
+        0,
+        send(),
+    ));
     assert!(net.submit_raw(tx).is_err());
+    // Signed for another testnet, such as one before a reset (QW-11).
+    let tx = Tx::Signed(sign(&mut w, on(Network::Testnet), 0, send()));
+    assert!(matches!(net.submit_raw(tx), Err(Error::Crypto(_))));
     // A rotation announcement is not something a wallet sends.
     assert!(net.submit_raw(Tx::Announce(vec![1, 2, 3])).is_err());
     // Nothing above was queued.
@@ -226,12 +253,12 @@ fn a_mainnet_node_takes_mainnet_signatures_only() {
     };
     // The outside wallet holds nothing on the rehearsal, so it stops at the fee,
     // after the signature has passed. A testnet signature stops sooner.
-    let ok_sig = Tx::Signed(sign(&mut w, Network::Mainnet, 0, body.clone()));
+    let ok_sig = Tx::Signed(sign(&mut w, chain_of(&net), 0, body.clone()));
     assert!(matches!(
         net.submit_raw(ok_sig),
         Err(Error::CannotPayFee { .. })
     ));
-    let wrong = Tx::Signed(sign(&mut w, Network::Testnet, 0, body));
+    let wrong = Tx::Signed(sign(&mut w, other_network(&net, Network::Testnet), 0, body));
     assert!(!matches!(
         net.submit_raw(wrong),
         Err(Error::CannotPayFee { .. })

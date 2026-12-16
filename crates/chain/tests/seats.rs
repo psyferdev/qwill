@@ -169,7 +169,14 @@ fn the_chain_itself_refuses_a_first_key_off_an_epoch_start() {
     fund(&mut net, "mina");
     let slot = net.chain().next_slot();
     let off_epoch = next_epoch_start(slot + MIN_ACTIVATION_DELAY) + 1;
-    let (_, bytes) = Validator::new_joining("mina", &wallet_seed("mina"), 5, off_epoch).unwrap();
+    let (_, bytes) = Validator::new_joining(
+        "mina",
+        &wallet_seed("mina"),
+        5,
+        off_epoch,
+        net.chain().chain_id(),
+    )
+    .unwrap();
     let result = net
         .chain()
         .admit(slot, &Tx::Announce(bytes), &mut BTreeMap::new());
@@ -184,7 +191,14 @@ fn the_chain_itself_refuses_an_application_without_the_bond() {
     let net = net();
     let slot = net.chain().next_slot();
     let on_epoch = (slot + MIN_ACTIVATION_DELAY).next_multiple_of(SLOTS_PER_EPOCH);
-    let (_, bytes) = Validator::new_joining("broke", &wallet_seed("broke"), 5, on_epoch).unwrap();
+    let (_, bytes) = Validator::new_joining(
+        "broke",
+        &wallet_seed("broke"),
+        5,
+        on_epoch,
+        net.chain().chain_id(),
+    )
+    .unwrap();
     let result = net
         .chain()
         .admit(slot, &Tx::Announce(bytes), &mut BTreeMap::new());

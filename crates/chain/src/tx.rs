@@ -16,13 +16,15 @@
 //! - **Replay protection is the `nonce`.** It must equal the sender's current
 //!   transaction number (`Ledger::nonce`), and is used up when the
 //!   transaction runs, even if the call itself then fails.
-//! - **The signed bytes** are `"qwill/tx/v0" || network id || nonce || body`.
-//!   The network id (`Network::id`) is why a testnet transaction is not valid
-//!   on mainnet: the signature simply does not check out there.
+//! - **The signed bytes** are
+//!   `"qwill/tx/v1" || network id || genesis id || nonce || body` (`ChainId`).
+//!   That is why a transaction is valid on one chain only: not on the other
+//!   network, and not on another chain of the same network, such as a
+//!   testnet before a reset (QW-11). The signature simply does not check out.
 //! - **Transactions decode** (`Tx::decode`), so a wallet can build and sign
 //!   one on its own device and hand the node plain bytes. Decoding only
 //!   parses; nothing is trusted until `SignedTx::sender` has checked the
-//!   signature for the right network.
+//!   signature for the right chain.
 //! - **Deploying is a transaction, for VM contracts only.** `Deploy` carries the
 //!   compiled contract and the setup call, and runs the setup call right away; if
 //!   the VM refuses the bytes or the setup fails, nothing is registered (see
@@ -38,7 +40,7 @@ use crate::codec::{Put, Reader};
 use crate::error::{Error, Result};
 use crate::hash::{shake, Hash};
 use crate::ledger::Coin;
-use crate::network::Network;
+use crate::network::ChainId;
 use crate::settings::{TX_DOMAIN, TX_ID_DOMAIN};
 use qwill_contracts::{Address, Amount};
 use qwill_crypto::{wire, Scheme, Signer};
@@ -215,13 +217,13 @@ pub struct SignedTx {
 impl SignedTx {
     /// Signs `body` with `identity`.
     pub fn sign(
-        network: Network,
+        chain: ChainId,
         scheme: &dyn Scheme,
         identity: &mut dyn Signer,
         nonce: u64,
         body: Body,
     ) -> Result<Self> {
-        let signature = identity.sign(&signed_bytes(network, nonce, &body))?;
+        let signature = identity.sign(&signed_bytes(chain, nonce, &body))?;
         Ok(Self {
             nonce,
             body,
@@ -229,10 +231,10 @@ impl SignedTx {
         })
     }
 
-    /// Checks the signature, for `network`, and returns who sent it. A
-    /// transaction signed for the other network fails here.
-    pub fn sender(&self, network: Network) -> Result<Address> {
-        let scheme = wire::verify(&signed_bytes(network, self.nonce, &self.body), &self.wire)?;
+    /// Checks the signature, for `chain`, and returns who sent it. A
+    /// transaction signed for another network or chain fails here.
+    pub fn sender(&self, chain: ChainId) -> Result<Address> {
+        let scheme = wire::verify(&signed_bytes(chain, self.nonce, &self.body), &self.wire)?;
         if !scheme.quantum_safe() {
             return Err(Error::WeakScheme(scheme.name()));
         }
@@ -295,10 +297,10 @@ impl Tx {
     }
 }
 
-fn signed_bytes(network: Network, nonce: u64, body: &Body) -> Vec<u8> {
+fn signed_bytes(chain: ChainId, nonce: u64, body: &Body) -> Vec<u8> {
     [
         TX_DOMAIN,
-        &[network.id()],
+        &chain.to_bytes(),
         &nonce.to_le_bytes(),
         &body.encode(),
     ]

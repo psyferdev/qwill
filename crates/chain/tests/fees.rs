@@ -211,8 +211,14 @@ fn chain_with(coins: u128) -> (Chain, Vec<Validator>, Wallet) {
     let mut validators = Vec::new();
     let mut start = Genesis::new(Network::Testnet);
     for (i, name) in ["alice", "bob", "carol", "dave"].iter().enumerate() {
-        let (v, first) =
-            Validator::new(name, &[i as u8 + 1; 32], HEIGHT, Behavior::Steady).unwrap();
+        let (v, first) = Validator::new(
+            name,
+            &[i as u8 + 1; 32],
+            HEIGHT,
+            Behavior::Steady,
+            Network::Testnet,
+        )
+        .unwrap();
         validators.push(v);
         start.founders.push(first);
     }
@@ -253,7 +259,7 @@ fn run_block(
 fn a_sender_who_cannot_cover_the_fee_is_turned_away_before_the_block() {
     let (chain, _, mut poor) = chain_with(FEE_BASE - 1);
     let signed = poor
-        .sign_tx(Network::Testnet, 0, transfer(Coin::Native))
+        .sign_tx(chain.chain_id(), 0, transfer(Coin::Native))
         .unwrap();
     let refused = chain.admit(0, &Tx::Signed(signed), &mut Default::default());
     assert_eq!(
@@ -269,7 +275,7 @@ fn a_sender_who_cannot_cover_the_fee_is_turned_away_before_the_block() {
 fn if_it_gets_into_a_block_anyway_it_does_nothing_and_keeps_its_number() {
     let (mut chain, mut validators, mut poor) = chain_with(FEE_BASE - 1);
     let signed = poor
-        .sign_tx(Network::Testnet, 0, transfer(Coin::Native))
+        .sign_tx(chain.chain_id(), 0, transfer(Coin::Native))
         .unwrap();
     let done = run_block(&mut chain, &mut validators, vec![Tx::Signed(signed)]);
     assert!(matches!(done.txs[0].outcome, TxOutcome::Rejected { .. }));
@@ -294,7 +300,7 @@ fn a_transfer_cannot_spend_what_was_reserved_for_the_fee() {
         to,
         amount: 2 * FEE_BASE,
     };
-    let signed = poor.sign_tx(Network::Testnet, 0, body).unwrap();
+    let signed = poor.sign_tx(chain.chain_id(), 0, body).unwrap();
     let done = run_block(&mut chain, &mut validators, vec![Tx::Signed(signed)]);
     assert!(matches!(done.txs[0].outcome, TxOutcome::Failed { .. }));
     assert_eq!(done.txs[0].fee, FEE_BASE);
@@ -312,7 +318,7 @@ fn a_funded_sender_pays_and_the_validators_get_it() {
     let to = Address([5; 20]);
     let signed = poor
         .sign_tx(
-            Network::Testnet,
+            chain.chain_id(),
             0,
             Body::Transfer {
                 coin: Coin::Native,
@@ -351,7 +357,7 @@ fn a_leave_is_refused_unless_the_sender_can_actually_leave() {
     // must not be able to send one (it used to fill blocks and the journal
     // at no cost). Refused at admission, it never takes a slot.
     let (mut chain, mut validators, mut poor) = chain_with(0);
-    let leave = poor.sign_tx(Network::Testnet, 0, Body::Leave).unwrap();
+    let leave = poor.sign_tx(chain.chain_id(), 0, Body::Leave).unwrap();
     assert!(matches!(
         chain.admit(0, &Tx::Signed(leave.clone()), &mut Default::default()),
         Err(Error::NoSeat(_))
@@ -366,7 +372,7 @@ fn a_leave_is_refused_unless_the_sender_can_actually_leave() {
     // A founder can't leave a four-seat set either, so it is refused too.
     let me = validators[0].address;
     let founder_leave = validators[0]
-        .sign_tx(Network::Testnet, chain.ledger.nonce(me), Body::Leave)
+        .sign_tx(chain.chain_id(), chain.ledger.nonce(me), Body::Leave)
         .unwrap();
     assert!(matches!(
         chain.admit(
@@ -382,13 +388,16 @@ fn a_leave_is_refused_unless_the_sender_can_actually_leave() {
 fn a_testnet_signature_is_worthless_on_mainnet() {
     let (chain, _, mut poor) = chain_with(10 * FEE_BASE);
     let for_testnet: SignedTx = poor
-        .sign_tx(Network::Testnet, 0, transfer(Coin::Native))
+        .sign_tx(chain.chain_id(), 0, transfer(Coin::Native))
         .unwrap();
     assert!(chain
         .admit(0, &Tx::Signed(for_testnet.clone()), &mut Default::default())
         .is_ok());
     // The same bytes, checked as a mainnet transaction, do not verify (or
     // name a different sender, which has no funds either way).
-    let on_mainnet = for_testnet.sender(Network::Mainnet);
+    let on_mainnet = for_testnet.sender(qwill_chain::ChainId::new(
+        Network::Mainnet,
+        chain.chain_id().genesis,
+    ));
     assert_ne!(on_mainnet.ok(), Some(poor.address));
 }

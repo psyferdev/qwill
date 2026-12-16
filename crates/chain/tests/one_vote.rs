@@ -9,8 +9,8 @@
 //!   its own bond. One account, one vote is the rule the chain can enforce.
 
 use qwill_chain::{
-    address_of, build_announcement, vote_message, Behavior, Block, Chain, Error, Validator, Vote,
-    VoteKeys,
+    address_of, build_announcement, vote_message, Behavior, Block, Chain, ChainId, Error, Network,
+    Validator, Vote, VoteKeys,
 };
 use qwill_contracts::Address;
 use qwill_crypto::schemes::ml_dsa::DEFAULT_BACKEND;
@@ -26,7 +26,8 @@ fn validator_set() -> (Chain, Vec<Validator>) {
     let mut genesis = Vec::new();
     for (i, name) in ["alice", "bob", "carol", "dave"].iter().enumerate() {
         let seed = [i as u8 + 1; 32];
-        let (validator, first) = Validator::new(name, &seed, HEIGHT, Behavior::Steady).unwrap();
+        let (validator, first) =
+            Validator::new(name, &seed, HEIGHT, Behavior::Steady, Network::Testnet).unwrap();
         validators.push(validator);
         genesis.push(first);
     }
@@ -104,8 +105,10 @@ fn two_nodes_of_one_account_are_one_validator() {
     // Two nodes started from the same identity are the same account, each
     // with a vote key of its own.
     let seed = [4; 32];
-    let (node_one, first_one) = Validator::new("dave-1", &seed, HEIGHT, Behavior::Steady).unwrap();
-    let (node_two, first_two) = Validator::new("dave-2", &seed, HEIGHT, Behavior::Steady).unwrap();
+    let (node_one, first_one) =
+        Validator::new("dave-1", &seed, HEIGHT, Behavior::Steady, Network::Testnet).unwrap();
+    let (node_two, first_two) =
+        Validator::new("dave-2", &seed, HEIGHT, Behavior::Steady, Network::Testnet).unwrap();
     assert_eq!(node_one.address, node_two.address);
 
     // Both cannot be validators: the second key is "announcement 1" again.
@@ -113,7 +116,7 @@ fn two_nodes_of_one_account_are_one_validator() {
     for (i, name) in ["alice", "bob", "carol"].iter().enumerate() {
         let seed = [i as u8 + 1; 32];
         genesis.push(
-            Validator::new(name, &seed, HEIGHT, Behavior::Steady)
+            Validator::new(name, &seed, HEIGHT, Behavior::Steady, Network::Testnet)
                 .unwrap()
                 .1,
         );
@@ -144,7 +147,15 @@ impl Account {
     }
 
     fn announce(&mut self, key: &PublicKey) -> Vec<u8> {
-        build_announcement(DEFAULT_BACKEND, &mut *self.identity, 1, 0, key).unwrap()
+        build_announcement(
+            ChainId::founding(Network::Testnet),
+            DEFAULT_BACKEND,
+            &mut *self.identity,
+            1,
+            0,
+            key,
+        )
+        .unwrap()
     }
 }
 
@@ -158,19 +169,23 @@ fn a_vote_key_cannot_belong_to_two_accounts() {
     let shared = fresh_key();
 
     let mut registry = VoteKeys::default();
-    registry.announce_genesis(&alice.announce(&shared)).unwrap();
+    registry
+        .announce_genesis(Network::Testnet, &alice.announce(&shared))
+        .unwrap();
 
     // Bob tries to register alice's public key as his own.
     let copied = bob.announce(&shared);
     assert_eq!(
-        registry.announce_genesis(&copied).unwrap_err(),
+        registry
+            .announce_genesis(Network::Testnet, &copied)
+            .unwrap_err(),
         Error::VoteKeyTaken(alice.address)
     );
     assert_eq!(registry.validators_at(0), vec![alice.address]);
 
     // His own key is fine.
     registry
-        .announce_genesis(&bob.announce(&fresh_key()))
+        .announce_genesis(Network::Testnet, &bob.announce(&fresh_key()))
         .unwrap();
     assert_eq!(registry.validators_at(0).len(), 2);
 }
@@ -182,8 +197,12 @@ fn an_account_may_announce_its_own_key_again() {
     let mut alice = Account::new(1);
     let key = fresh_key();
     let mut registry = VoteKeys::default();
-    registry.announce_genesis(&alice.announce(&key)).unwrap();
+    registry
+        .announce_genesis(Network::Testnet, &alice.announce(&key))
+        .unwrap();
 
-    let again = build_announcement(DEFAULT_BACKEND, &mut *alice.identity, 2, 10, &key).unwrap();
-    registry.announce(0, &again).unwrap();
+    let chain = ChainId::new(Network::Testnet, [7; 32]);
+    let again =
+        build_announcement(chain, DEFAULT_BACKEND, &mut *alice.identity, 2, 10, &key).unwrap();
+    registry.announce(chain, 0, &again).unwrap();
 }

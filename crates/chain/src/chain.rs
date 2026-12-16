@@ -38,7 +38,7 @@ use crate::fees;
 use crate::genesis::Genesis;
 use crate::hash::Hash;
 use crate::ledger::{Coin, Ledger};
-use crate::network::{Network, Params};
+use crate::network::{ChainId, Network, Params};
 use crate::report::{Finalized, Released, Reward, TxKind, TxOutcome, TxReport};
 use crate::rewards::Utility;
 use crate::runtime::{status_error, Applied, Runtime, Upgrades, World};
@@ -62,6 +62,9 @@ pub struct Chain {
     vm: Vm,
     /// The rules that differ between the testnet and the mainnet.
     params: Params,
+    /// The id of the genesis this chain began from: with the network, what
+    /// every transaction and announcement is signed for (`chain_id`).
+    genesis: Hash,
     head: Hash,
     next_slot: u64,
     utility: BTreeMap<Address, Utility>,
@@ -135,7 +138,7 @@ impl Chain {
             ledger.mint_coin(allocation.coin, allocation.who, allocation.amount)?;
         }
         for bytes in &genesis.founders {
-            let founder = votekeys.announce_genesis(bytes)?.account;
+            let founder = votekeys.announce_genesis(genesis.network, bytes)?.account;
             // Testnet: the bond is created. Mainnet: it comes out of the
             // founder's allocation, so the supply is exactly the allocations.
             if genesis.network != Network::Mainnet {
@@ -157,6 +160,7 @@ impl Chain {
             seats,
             vm: Vm::default(),
             params,
+            genesis: genesis.id(),
             // The first block must build on THIS genesis and no other.
             head: genesis.id(),
             next_slot: 0,
@@ -170,6 +174,11 @@ impl Chain {
     /// Which network this chain is.
     pub fn network(&self) -> Network {
         self.params.network
+    }
+
+    /// What signatures on this chain are for: its network and genesis id.
+    pub fn chain_id(&self) -> ChainId {
+        ChainId::new(self.params.network, self.genesis)
     }
 
     /// The rules that differ between networks.
@@ -251,7 +260,7 @@ impl Chain {
     pub fn admit(&self, slot: u64, tx: &Tx, nonces: &mut BTreeMap<Address, u64>) -> Result<()> {
         match tx {
             Tx::Signed(signed) => {
-                let sender = signed.sender(self.params.network)?;
+                let sender = signed.sender(self.chain_id())?;
                 let expected = nonces
                     .get(&sender)
                     .copied()
@@ -272,7 +281,7 @@ impl Chain {
                 Ok(())
             }
             Tx::Announce(bytes) => {
-                let verified = self.votekeys.check(slot, bytes)?;
+                let verified = self.votekeys.check(self.chain_id(), slot, bytes)?;
                 if !self.seats.holds(verified.account) {
                     self.check_application(slot, &verified)?;
                 }
@@ -599,7 +608,9 @@ impl Chain {
     }
 
     fn apply_announce(&mut self, slot: u64, bytes: &[u8]) -> TxReport {
-        let sender = announce::verify(bytes).ok().map(|v| v.account);
+        let sender = announce::verify(self.chain_id(), bytes)
+            .ok()
+            .map(|v| v.account);
         let outcome = match self.accept_announcement(slot, bytes) {
             Ok((done, opened_seat)) => TxOutcome::Announced {
                 first_slot: done.first_slot,
@@ -622,14 +633,14 @@ impl Chain {
     /// is a rotation. From one that does not, it is an application: the seat
     /// opens and the bond is locked. Returns whether a seat opened.
     fn accept_announcement(&mut self, slot: u64, bytes: &[u8]) -> Result<(Accepted, bool)> {
-        let verified = self.votekeys.check(slot, bytes)?;
+        let verified = self.votekeys.check(self.chain_id(), slot, bytes)?;
         let applying = !self.seats.holds(verified.account);
         if applying {
             self.check_application(slot, &verified)?;
         }
         // Everything was checked above, so neither step below can fail
         // halfway and leave a key without a bond.
-        let done = self.votekeys.announce(slot, bytes)?;
+        let done = self.votekeys.announce(self.chain_id(), slot, bytes)?;
         if applying {
             let bond = self.params.seat_bond;
             self.ledger.lock(done.account, bond)?;
@@ -680,7 +691,7 @@ impl Chain {
             fee: 0,
         };
 
-        let sender = match tx.sender(self.params.network) {
+        let sender = match tx.sender(self.chain_id()) {
             Ok(sender) => sender,
             Err(error) => return rejected(None, error),
         };

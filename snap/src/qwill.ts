@@ -32,7 +32,7 @@ const SIGN_CONTEXT = utf8ToBytes('pqchain/tx/v0');
 /** `ADDRESS_DOMAIN` in crates/chain/src/settings.rs */
 const ADDRESS_DOMAIN = 'qwill/address/v0';
 /** `TX_DOMAIN` in crates/chain/src/settings.rs */
-const TX_DOMAIN = utf8ToBytes('qwill/tx/v0');
+const TX_DOMAIN = utf8ToBytes('qwill/tx/v1');
 /** `TX_ID_DOMAIN` in crates/chain/src/settings.rs */
 const TX_ID_DOMAIN = 'qwill/tx-id/v0';
 /** `ADDRESS_LEN` in crates/contracts/src/types.rs */
@@ -132,6 +132,12 @@ export function formatAmount(amount: bigint, decimals: number): string {
 // ── A transfer ──────────────────────────────────────────────────────────
 export type TransferRequest = {
   network: Network;
+  /**
+   * The chain's genesis id, 64 hex digits (`chain` in `/api/account`). With
+   * the network, it is what the signature is for: a transaction signed for
+   * one chain is refused by every other (QW-11).
+   */
+  genesis: string;
   /** The sender's next transaction number (`/api/account` says which). */
   nonce: bigint;
   /** Which coin; `native` (the default) is the only one today. */
@@ -142,7 +148,15 @@ export type TransferRequest = {
   amount: bigint;
 };
 
-const FIELDS = ['network', 'nonce', 'coin', 'to', 'amount'];
+const FIELDS = ['network', 'genesis', 'nonce', 'coin', 'to', 'amount'];
+
+/** Checks a genesis id: 64 hex digits, lower-cased. */
+export function parseGenesis(value: unknown): string {
+  if (typeof value !== 'string' || !/^(0x)?[0-9a-fA-F]{64}$/u.test(value)) {
+    throw new Error('genesis must be the chain\'s genesis id: 64 hex digits');
+  }
+  return value.replace(/^0x/u, '').toLowerCase();
+}
 
 /**
  * Turns what a website sent into a checked request. The website sends the
@@ -152,7 +166,7 @@ const FIELDS = ['network', 'nonce', 'coin', 'to', 'amount'];
  */
 export function parseTransferParams(params: unknown): TransferRequest {
   if (typeof params !== 'object' || params === null || Array.isArray(params)) {
-    throw new Error('expected an object with network, nonce, to and amount (and optionally coin)');
+    throw new Error('expected an object with network, genesis, nonce, to and amount (and optionally coin)');
   }
   const given = params as Record<string, unknown>;
   const extra = Object.keys(given).filter((key) => !FIELDS.includes(key));
@@ -188,6 +202,7 @@ export function parseTransferParams(params: unknown): TransferRequest {
   }
   return {
     network,
+    genesis: parseGenesis(given.genesis),
     nonce: nonceValue,
     coin,
     to: to.toLowerCase(),
@@ -273,13 +288,27 @@ export function signContractMessage(
   return bytesToHex(concatBytes(Uint8Array.of(SCHEME_ID_ML_DSA), identity.publicKey, signature));
 }
 
-/** `signed_bytes` in crates/chain/src/tx.rs: domain, network, nonce, body. */
-export function signedBytesOf(network: Network, nonce: bigint, body: Uint8Array): Uint8Array {
-  return concatBytes(TX_DOMAIN, Uint8Array.of(NETWORKS[network]), u64(nonce), body);
+/**
+ * `signed_bytes` in crates/chain/src/tx.rs: domain, network, genesis id,
+ * nonce, body.
+ */
+export function signedBytesOf(
+  network: Network,
+  genesis: string,
+  nonce: bigint,
+  body: Uint8Array,
+): Uint8Array {
+  return concatBytes(
+    TX_DOMAIN,
+    Uint8Array.of(NETWORKS[network]),
+    hexToBytes(parseGenesis(genesis)),
+    u64(nonce),
+    body,
+  );
 }
 
 export function signedBytes(request: TransferRequest): Uint8Array {
-  return signedBytesOf(request.network, request.nonce, encodeTransferBody(request));
+  return signedBytesOf(request.network, request.genesis, request.nonce, encodeTransferBody(request));
 }
 
 export type SignedTransfer = {
@@ -301,7 +330,14 @@ export function signTransfer(
   request: TransferRequest,
   options: { deterministic?: boolean } = {},
 ): SignedTransfer {
-  return signBody(identity, request.network, request.nonce, encodeTransferBody(request), options);
+  return signBody(
+    identity,
+    request.network,
+    request.genesis,
+    request.nonce,
+    encodeTransferBody(request),
+    options,
+  );
 }
 
 /**
@@ -313,12 +349,13 @@ export function signTransfer(
 export function signBody(
   identity: Identity,
   network: Network,
+  genesis: string,
   nonce: bigint,
   body: Uint8Array,
   options: { deterministic?: boolean } = {},
 ): SignedTransfer {
   if (nonce < 0n || nonce > U64_MAX) throw new Error('the transaction number does not fit');
-  const message = signedBytesOf(network, nonce, body);
+  const message = signedBytesOf(network, genesis, nonce, body);
   const signature = ml_dsa44.sign(message, identity.secretKey, {
     context: SIGN_CONTEXT,
     ...(options.deterministic ? { extraEntropy: false as const } : {}),

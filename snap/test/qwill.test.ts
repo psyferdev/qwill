@@ -60,14 +60,16 @@ test('a transaction the Rust chain signed verifies here, so both sides build the
     true,
     'the Rust signature must verify over the bytes this code builds',
   );
-  // And not over the other network's bytes.
+  // And not over the other network's bytes, nor another chain's (QW-11).
   const other = { ...request, network: request.network === 'testnet' ? 'mainnet' : 'testnet' } as const;
   assert.equal(ml_dsa44.verify(signature, signedBytes(other), publicKey, { context: CONTEXT }), false);
+  const reset = { ...request, genesis: 'c1'.repeat(32) };
+  assert.equal(ml_dsa44.verify(signature, signedBytes(reset), publicKey, { context: CONTEXT }), false);
 });
 
 test('a hedged signature differs each time but both verify', () => {
   const identity = identityFromSeed(SEED);
-  const request = requestOf({ network: 'testnet', nonce: '0', coin: 'native', to: `0x${'01'.repeat(20)}`, amount: '5' });
+  const request = requestOf({ network: 'testnet', genesis: 'c0'.repeat(32), nonce: '0', coin: 'native', to: `0x${'01'.repeat(20)}`, amount: '5' });
   const a = signTransfer(identity, request);
   const b = signTransfer(identity, request);
   assert.notEqual(a.tx, b.tx);
@@ -92,12 +94,13 @@ test('amounts are read and shown without floats', () => {
 });
 
 test('what a website sends is checked strictly', () => {
-  const good = { network: 'testnet', nonce: 7, coin: 'native', to: `0x${'AB'.repeat(20)}`, amount: '1.5' };
+  const good = { network: 'testnet', genesis: 'C0'.repeat(32), nonce: 7, coin: 'native', to: `0x${'AB'.repeat(20)}`, amount: '1.5' };
   const parsed = parseTransferParams(good);
   assert.equal(parsed.nonce, 7n);
   assert.equal(parsed.to, `0x${'ab'.repeat(20)}`, 'addresses are lower-cased');
   assert.equal(parsed.amount, 1_500_000n);
   assert.equal(NETWORKS[parsed.network], 1);
+  assert.equal(parsed.genesis, 'c0'.repeat(32), 'the genesis id is lower-cased');
   assert.equal(COINS[parsed.coin].symbol, 'QWL');
   // `coin` may be left out: the native coin is the default.
   const { coin: _, ...withoutCoin } = good;
@@ -119,6 +122,8 @@ test('what a website sends is checked strictly', () => {
     ['amount as a number', { ...good, amount: 1.5 }],
     ['extra field', { ...good, gas: 1 }],
     ['missing field', { network: 'testnet' }],
+    ['no genesis', { ...good, genesis: undefined }],
+    ['short genesis', { ...good, genesis: 'c0'.repeat(31) }],
   ];
   for (const [name, params] of bad) {
     assert.throws(() => parseTransferParams(params), /./u, name);
@@ -152,7 +157,7 @@ test('QW-05: amounts that do not fit are refused, never wrapped', async () => {
   const { encodeTransferBody } = await import('../src/qwill.ts');
   const to = `0x${'11'.repeat(20)}`;
   const body = (amount: bigint) =>
-    encodeTransferBody({ network: 'testnet', nonce: 0n, coin: 'native', to, amount } as never);
+    encodeTransferBody({ network: 'testnet', genesis: 'c0'.repeat(32), nonce: 0n, coin: 'native', to, amount } as never);
   assert.throws(() => body(-1n), /does not fit/);
   assert.throws(() => body(-(1n << 127n)), /does not fit/);
   assert.throws(() => body(1n << 128n), /does not fit/);

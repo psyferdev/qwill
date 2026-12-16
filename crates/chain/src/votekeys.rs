@@ -30,6 +30,7 @@
 
 use crate::announce::{self, Verified};
 use crate::error::{Error, Result};
+use crate::network::{ChainId, Network};
 use crate::settings::{MAX_KEYS_KEPT, MIN_ACTIVATION_DELAY};
 use qwill_contracts::Address;
 use qwill_votes::{PublicKey, Signature};
@@ -66,23 +67,23 @@ pub struct Accepted {
 impl VoteKeys {
     /// Checks an announcement against the rules without changing anything.
     /// `now` is the slot of the block that carries it.
-    pub fn check(&self, now: u64, bytes: &[u8]) -> Result<Verified> {
-        let verified = announce::verify(bytes)?;
+    pub fn check(&self, chain: ChainId, now: u64, bytes: &[u8]) -> Result<Verified> {
+        let verified = announce::verify(chain, bytes)?;
         self.check_rules(Some(now), &verified)?;
         Ok(verified)
     }
 
     /// Accepts an announcement: it replaces any pending key, and the new key
     /// goes live at its activation slot.
-    pub fn announce(&mut self, now: u64, bytes: &[u8]) -> Result<Accepted> {
-        let verified = self.check(now, bytes)?;
+    pub fn announce(&mut self, chain: ChainId, now: u64, bytes: &[u8]) -> Result<Accepted> {
+        let verified = self.check(chain, now, bytes)?;
         Ok(self.insert(now, verified))
     }
 
     /// Accepts a validator's first key at genesis: no waiting period, and it
     /// must go live at slot 0.
-    pub fn announce_genesis(&mut self, bytes: &[u8]) -> Result<Accepted> {
-        let verified = announce::verify(bytes)?;
+    pub fn announce_genesis(&mut self, network: Network, bytes: &[u8]) -> Result<Accepted> {
+        let verified = announce::verify(ChainId::founding(network), bytes)?;
         if verified.activation_slot != 0 {
             return Err(Error::TooSoon {
                 earliest: 0,

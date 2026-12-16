@@ -33,7 +33,7 @@ use crate::home::{create_private_dir, Home};
 use crate::log::show_coins;
 use crate::node::{self, parse_address, parse_coins};
 use crate::{hex, Result};
-use qwill_chain::{fee_cap, Body, Coin, Network, Tx, Wallet};
+use qwill_chain::{fee_cap, Body, ChainId, Coin, Network, Tx, Wallet};
 use rand_core::{OsRng, RngCore};
 use std::fs;
 use std::io::{Read, Write};
@@ -285,9 +285,19 @@ pub(crate) fn field(json: &str, key: &str) -> Option<String> {
 /// What the node says about an address (or a name it knows).
 pub(crate) struct Account {
     pub(crate) network: String,
+    /// The node's genesis id: with the network, the chain we sign for.
+    pub(crate) genesis: [u8; 32],
     pub(crate) address: String,
     pub(crate) balance: u128,
     pub(crate) nonce: u64,
+}
+
+impl Account {
+    /// The chain to sign for: `network` (already checked against the node's)
+    /// and the node's genesis.
+    pub(crate) fn chain(&self, network: Network) -> ChainId {
+        ChainId::new(network, self.genesis)
+    }
 }
 
 fn account(options: &Options, who: &str) -> Result<Account> {
@@ -310,6 +320,10 @@ pub(crate) fn account_at(node: &str, who: &str) -> Result<Account> {
     };
     Ok(Account {
         network: field(&text, "network").ok_or("the node did not say which network it is on")?,
+        genesis: field(&text, "chain")
+            .and_then(|hex| crate::hex::decode(&hex).ok())
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or("the node did not say which chain it is (an older node?)")?,
         address: field(&text, "address").ok_or("the node's answer had no address")?,
         balance: number("balance")?,
         nonce: u64::try_from(number("nonce")?)?,
@@ -395,7 +409,7 @@ fn send(options: &Options) -> Result<()> {
         .into());
     }
 
-    let signed = wallet.sign_tx(options.network, me.nonce, body)?;
+    let signed = wallet.sign_tx(me.chain(options.network), me.nonce, body)?;
     let bytes = Tx::Signed(signed).encode();
     let reply = ask_ok(
         &options.node,

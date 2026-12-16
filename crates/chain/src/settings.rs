@@ -190,8 +190,10 @@ pub(crate) const BLOCK_DOMAIN: &str = "qwill/block/v0";
 pub(crate) const TX_ID_DOMAIN: &str = "qwill/tx-id/v0";
 /// v1: a vote now names its voter (v0 did not), see `block::vote_message`.
 pub(crate) const VOTE_DOMAIN: &[u8] = b"qwill/vote/v1";
-pub(crate) const TX_DOMAIN: &[u8] = b"qwill/tx/v0";
-pub(crate) const ANNOUNCE_DOMAIN: &[u8] = b"qwill/rotate/v0";
+/// v1: signed for a chain (network and genesis id), not only a network (QW-11).
+pub(crate) const TX_DOMAIN: &[u8] = b"qwill/tx/v1";
+/// v1: signed for a chain (network and genesis id, zero for founders) (QW-11).
+pub(crate) const ANNOUNCE_DOMAIN: &[u8] = b"qwill/rotate/v1";
 
 // ── Runtime upgrades ────────────────────────────────────────────────────
 /// The largest runtime a proposal may carry.

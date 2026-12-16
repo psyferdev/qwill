@@ -80,6 +80,7 @@ export async function send({ address, to, amount }) {
   const info = await account(address);
   const signed = await invoke("qwill_signTransfer", {
     network: info.network,
+    genesis: info.chain,
     nonce: String(info.nonce),
     to,
     amount,

@@ -2,7 +2,7 @@
 // confirmation screen that stands between a website and a signature.
 //
 //   qwill_getAddress     -> { address, publicKey, scheme }
-//   qwill_signTransfer   { network, nonce, to, amount, coin? }
+//   qwill_signTransfer   { network, genesis, nonce, to, amount, coin? }
 //                        -> { tx, sender }       (after the user approves)
 //
 // Dev notes:
@@ -70,6 +70,9 @@ async function confirm(origin: string, from: string, request: TransferRequest): 
             <Text>
               {request.network === 'mainnet' ? 'MAINNET (real value)' : 'Testnet (play money)'}
             </Text>
+          </Row>
+          <Row label="Chain">
+            <Text>{`${request.genesis.slice(0, 8)}…${request.genesis.slice(-4)}`}</Text>
           </Row>
           <Row label="Amount">
             <Text>{amount}</Text>

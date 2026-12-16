@@ -20,8 +20,14 @@ fn testnet(n: usize, height: u8) -> (Chain, Vec<Validator>) {
     let mut start = Genesis::new(Network::Testnet);
     let mut validators = Vec::new();
     for (i, name) in NAMES.iter().take(n).enumerate() {
-        let (v, first) =
-            Validator::new(name, &[i as u8 + 1; 32], height, Behavior::Steady).unwrap();
+        let (v, first) = Validator::new(
+            name,
+            &[i as u8 + 1; 32],
+            height,
+            Behavior::Steady,
+            Network::Testnet,
+        )
+        .unwrap();
         start.founders.push(first);
         start.allocations.push(Allocation {
             label: "spare".into(),
@@ -49,7 +55,7 @@ fn run_block(chain: &mut Chain, vs: &mut [Validator], txs: Vec<Tx>) -> qwill_cha
 
 fn signed(v: &mut Validator, chain: &Chain, body: Body) -> Tx {
     let nonce = chain.ledger.nonce(v.address);
-    Tx::Signed(v.sign_tx(Network::Testnet, nonce, body).unwrap())
+    Tx::Signed(v.sign_tx(chain.chain_id(), nonce, body).unwrap())
 }
 
 fn fund(chain: &mut Chain, vs: &mut [Validator], to: qwill_contracts::Address, amount: u128) {
@@ -72,7 +78,8 @@ fn qw01_a_seat_cannot_wait_far_ahead_without_voting() {
     // MAX_SEATS. Now an application must go live within about one epoch.
     let (mut chain, mut vs) = testnet(4, 4);
     let far = 40 * SLOTS_PER_EPOCH;
-    let (phantom, announcement) = Validator::new_joining("phantom", &[200; 32], 4, far).unwrap();
+    let (phantom, announcement) =
+        Validator::new_joining("phantom", &[200; 32], 4, far, chain.chain_id()).unwrap();
     fund(&mut chain, &mut vs, phantom.address, 1_000_000_000);
     let err = chain
         .admit(
@@ -86,7 +93,8 @@ fn qw01_a_seat_cannot_wait_far_ahead_without_voting() {
     let done = run_block(&mut chain, &mut vs, vec![Tx::Announce(announcement)]);
     assert!(!chain.seats.holds(phantom.address), "{:?}", done.txs);
     // The next epoch start is still fine.
-    let (joiner, next) = Validator::new_joining("joiner", &[201; 32], 4, SLOTS_PER_EPOCH).unwrap();
+    let (joiner, next) =
+        Validator::new_joining("joiner", &[201; 32], 4, SLOTS_PER_EPOCH, chain.chain_id()).unwrap();
     fund(&mut chain, &mut vs, joiner.address, 1_000_000_000);
     chain
         .admit(
@@ -102,7 +110,8 @@ fn qw01_only_live_validators_vote_on_upgrades() {
     // A seat that has applied but whose key is not live yet takes no part.
     let (mut chain, mut vs) = testnet(4, 4);
     let (mut waiting, announcement) =
-        Validator::new_joining("waiting", &[202; 32], 4, SLOTS_PER_EPOCH).unwrap();
+        Validator::new_joining("waiting", &[202; 32], 4, SLOTS_PER_EPOCH, chain.chain_id())
+            .unwrap();
     fund(&mut chain, &mut vs, waiting.address, 1_000_000_000);
     run_block(&mut chain, &mut vs, vec![Tx::Announce(announcement)]);
     assert!(chain.seats.holds(waiting.address));
@@ -299,4 +308,88 @@ fn qw15_a_runtime_that_floods_the_ledger_is_refused() {
     assert!(chain.upgrades().open().is_none());
     // The smoke test ran on throwaway state: nothing leaked into the chain.
     assert!(chain.ledger.len() < accounts_before + 10);
+}
+
+#[test]
+fn qw11_an_announcement_for_one_chain_is_refused_by_another() {
+    // Two testnets with the same founders but different genesis files (a
+    // reset, say): same network, same accounts, different chains.
+    let (mut a, mut va) = testnet(4, 4);
+    let mut other = Genesis::new(Network::Testnet);
+    for (i, name) in NAMES.iter().enumerate() {
+        let (_, first) = Validator::new(
+            name,
+            &[i as u8 + 1; 32],
+            4,
+            Behavior::Steady,
+            Network::Testnet,
+        )
+        .unwrap();
+        other.founders.push(first);
+    }
+    let b = Chain::from_genesis(&other).unwrap();
+    assert_ne!(a.chain_id(), b.chain_id());
+
+    // A seat application signed for chain A...
+    let (joiner, bytes) =
+        Validator::new_joining("joiner", &[201; 32], 4, SLOTS_PER_EPOCH, a.chain_id()).unwrap();
+    fund(&mut a, &mut va, joiner.address, 1_000_000_000);
+    let slot = a.next_slot();
+    assert!(a
+        .admit(slot, &Tx::Announce(bytes.clone()), &mut Default::default())
+        .is_ok());
+    // ...is not valid on chain B, where it would lock the bond.
+    assert!(b
+        .admit(slot, &Tx::Announce(bytes), &mut Default::default())
+        .is_err());
+
+    // A founder's genesis announcement cannot be replayed into a running chain.
+    let (_, founding) =
+        Validator::new("late", &[202; 32], 4, Behavior::Steady, Network::Testnet).unwrap();
+    assert!(a
+        .admit(
+            a.next_slot(),
+            &Tx::Announce(founding),
+            &mut Default::default()
+        )
+        .is_err());
+}
+
+#[test]
+fn qw11_a_transaction_for_one_chain_is_refused_by_another() {
+    let (a, mut va) = testnet(4, 4);
+    let mut other = Genesis::new(Network::Testnet);
+    for (i, name) in NAMES.iter().enumerate() {
+        let (_, first) = Validator::new(
+            name,
+            &[i as u8 + 1; 32],
+            4,
+            Behavior::Steady,
+            Network::Testnet,
+        )
+        .unwrap();
+        other.founders.push(first);
+        other.allocations.push(Allocation {
+            label: "spare".into(),
+            coin: Coin::Native,
+            who: va[i].address,
+            amount: 7,
+        });
+    }
+    let b = Chain::from_genesis(&other).unwrap();
+    let to = va[1].address;
+    let tx = signed(
+        &mut va[0],
+        &a,
+        Body::Transfer {
+            coin: Coin::Native,
+            to,
+            amount: 1,
+        },
+    );
+    assert!(a.admit(0, &tx, &mut Default::default()).is_ok());
+    assert!(matches!(
+        b.admit(0, &tx, &mut Default::default()),
+        Err(qwill_chain::Error::Crypto(_))
+    ));
 }

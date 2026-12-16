@@ -28,7 +28,7 @@ use crate::announce;
 use crate::block::{vote_message, Vote};
 use crate::error::{Error, Result};
 use crate::hash::Hash;
-use crate::network::Network;
+use crate::network::{ChainId, Network};
 use crate::settings::MIN_ACTIVATION_DELAY;
 use crate::tx::{Body, SignedTx};
 use qwill_contracts::Address;
@@ -93,8 +93,9 @@ impl Validator {
         seed: &[u8; 32],
         height: u8,
         behavior: Behavior,
+        network: Network,
     ) -> Result<(Self, Vec<u8>)> {
-        Self::with_first_slot(name, seed, height, behavior, 0)
+        Self::with_first_slot(name, seed, height, behavior, 0, ChainId::founding(network))
     }
 
     /// Makes a validator that applies for a seat after genesis: its first vote
@@ -105,8 +106,9 @@ impl Validator {
         seed: &[u8; 32],
         height: u8,
         first_slot: u64,
+        chain: ChainId,
     ) -> Result<(Self, Vec<u8>)> {
-        Self::with_first_slot(name, seed, height, Behavior::Steady, first_slot)
+        Self::with_first_slot(name, seed, height, Behavior::Steady, first_slot, chain)
     }
 
     fn with_first_slot(
@@ -115,14 +117,23 @@ impl Validator {
         height: u8,
         behavior: Behavior,
         first_slot: u64,
+        chain: ChainId,
     ) -> Result<(Self, Vec<u8>)> {
         let scheme = DEFAULT_BACKEND;
         let mut identity = scheme.generate_from_seed(seed)?;
         let address = address_of(scheme.id(), &identity.public_key());
 
-        let (vote, public) =
-            VoteKey::generate(height, MemoryStore::default()).map_err(vote_error)?;
-        let first = announce::build(scheme, &mut *identity, 1, first_slot, &public)?;
+        // The first key comes from the seed, like the identity: a devnet
+        // that replays its journal must rebuild the very same genesis, or the
+        // transactions signed for it would not verify (QW-11). Keys made
+        // later by rotation are random.
+        let master = crate::hash::shake::<32>(
+            "qwill/devnet/first-vote-key/v1",
+            &[seed, &first_slot.to_le_bytes()],
+        );
+        let (vote, public) = VoteKey::from_master_seed(height, &master, MemoryStore::default())
+            .map_err(vote_error)?;
+        let first = announce::build(chain, scheme, &mut *identity, 1, first_slot, &public)?;
 
         Ok((
             Self {
@@ -147,7 +158,9 @@ impl Validator {
     /// Start-of-slot housekeeping: switch to the next vote key if its time has
     /// come, and start a rotation if the current key is running low. Returns
     /// whether a switch happened, and anything to put on-chain.
-    pub fn maintain(&mut self, slot: u64) -> Result<(bool, Vec<Action>)> {
+    ///
+    /// `chain` is the chain any new announcement is signed for.
+    pub fn maintain(&mut self, slot: u64, chain: ChainId) -> Result<(bool, Vec<Action>)> {
         let mut switched = false;
         if let Some(next) = self.next.as_ref().filter(|next| next.first_slot <= slot) {
             if next.registered {
@@ -170,38 +183,39 @@ impl Validator {
 
         let mut actions = Vec::new();
         if self.next.is_none() && self.slots_left(slot) <= ROTATE_WHEN_LEFT {
-            actions.push(self.start_rotation(slot)?);
+            actions.push(self.start_rotation(slot, chain)?);
         }
         Ok((switched, actions))
     }
 
     /// Starts a rotation right now instead of waiting for the key to run low
     /// (the "rotate" button). `None` if a new key is already on its way.
-    pub fn rotate_now(&mut self, slot: u64) -> Result<Option<Action>> {
+    pub fn rotate_now(&mut self, slot: u64, chain: ChainId) -> Result<Option<Action>> {
         if self.next.is_some() {
             return Ok(None);
         }
-        self.start_rotation(slot).map(Some)
+        self.start_rotation(slot, chain).map(Some)
     }
 
     /// Makes the next vote key and the signed announcement for it.
-    fn start_rotation(&mut self, slot: u64) -> Result<Action> {
-        self.start_rotation_at(slot + MIN_ACTIVATION_DELAY + ACTIVATION_SLACK)
+    fn start_rotation(&mut self, slot: u64, chain: ChainId) -> Result<Action> {
+        self.start_rotation_at(slot + MIN_ACTIVATION_DELAY + ACTIVATION_SLACK, chain)
     }
 
     /// Applies for a seat again after giving one up: a fresh vote key that goes
     /// live at `first_slot` (an epoch start). Any key still waiting is dropped
     /// first, so asking twice just starts over.
-    pub fn reapply(&mut self, first_slot: u64) -> Result<Action> {
+    pub fn reapply(&mut self, first_slot: u64, chain: ChainId) -> Result<Action> {
         self.announcement_failed();
-        self.start_rotation_at(first_slot)
+        self.start_rotation_at(first_slot, chain)
     }
 
-    fn start_rotation_at(&mut self, first_slot: u64) -> Result<Action> {
+    fn start_rotation_at(&mut self, first_slot: u64, chain: ChainId) -> Result<Action> {
         let (vote, public) =
             VoteKey::generate(self.height, MemoryStore::default()).map_err(vote_error)?;
         self.seq += 1;
         let bytes = announce::build(
+            chain,
             self.scheme,
             &mut *self.identity,
             self.seq,
@@ -269,9 +283,9 @@ impl Validator {
         })
     }
 
-    /// Signs a transaction, for `network`, as this validator's account.
-    pub fn sign_tx(&mut self, network: Network, nonce: u64, body: Body) -> Result<SignedTx> {
-        SignedTx::sign(network, self.scheme, &mut *self.identity, nonce, body)
+    /// Signs a transaction, for `chain`, as this validator's account.
+    pub fn sign_tx(&mut self, chain: ChainId, nonce: u64, body: Body) -> Result<SignedTx> {
+        SignedTx::sign(chain, self.scheme, &mut *self.identity, nonce, body)
     }
 
     /// First chain slot of the vote key in use, and its capacity.

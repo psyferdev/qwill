@@ -230,11 +230,14 @@ async function state(): Promise<State> {
 }
 
 // ── Building and sending ────────────────────────────────────────────────
-type Account_ = { network: Network; nonce: bigint; balance: bigint };
+type Account_ = { network: Network; chain: string; nonce: bigint; balance: bigint };
 
 async function accountInfo(node: string, address: string): Promise<Account_> {
   const info = await nodeGet(node, `/api/account?address=${address}`);
-  return { network: info.network, nonce: BigInt(info.nonce), balance: BigInt(info.balance) };
+  if (typeof info.chain !== 'string' || !/^[0-9a-f]{64}$/.test(info.chain)) {
+    throw new Error('the node did not say which chain it is (update the node)');
+  }
+  return { network: info.network, chain: info.chain, nonce: BigInt(info.nonce), balance: BigInt(info.balance) };
 }
 
 /** `coin` in a request: left out, or "native" (the chain's one coin today). */
@@ -302,7 +305,7 @@ async function prepare(params: any, from: string): Promise<Prepared> {
       const to = address(params.to, 'to');
       const coin = coinOf(params.coin);
       const amount = integer(params.amount, 'amount', 1n, U128_MAX);
-      const body = encodeTransferBody({ network: info.network, nonce: 0n, coin, to, amount });
+      const body = encodeTransferBody({ network: info.network, genesis: info.chain, nonce: 0n, coin, to, amount });
       return {
         body,
         summary: {
@@ -310,7 +313,8 @@ async function prepare(params: any, from: string): Promise<Prepared> {
           details: [['to', to]],
           coins: coinLines([{ coin, amount }]),
           feeCap: money(TRANSFER_FEE),
-          network: info.network,
+          // The chain is shown too: a signature is only valid on it (QW-11).
+          network: `${info.network}, chain ${info.chain.slice(0, 8)}`,
         },
       };
     }
@@ -337,7 +341,8 @@ async function prepare(params: any, from: string): Promise<Prepared> {
           details,
           coins: coinLines(value),
           feeCap: money(BigInt(quote.fee_cap)),
-          network: info.network,
+          // The chain is shown too: a signature is only valid on it (QW-11).
+          network: `${info.network}, chain ${info.chain.slice(0, 8)}`,
           warning: described.known ? undefined : 'This contract does not describe itself: you are signing call data the wallet cannot read.',
         },
       };
@@ -360,7 +365,8 @@ async function prepare(params: any, from: string): Promise<Prepared> {
           ],
           coins: [],
           feeCap: money(fee),
-          network: info.network,
+          // The chain is shown too: a signature is only valid on it (QW-11).
+          network: `${info.network}, chain ${info.chain.slice(0, 8)}`,
         },
       };
     }
@@ -373,7 +379,7 @@ async function prepare(params: any, from: string): Promise<Prepared> {
 async function signAndSend(from: string, body: Uint8Array): Promise<string> {
   const { node } = await settings();
   const info = await accountInfo(node, from);
-  const signed = signBody(await identity(from), info.network, info.nonce, body);
+  const signed = signBody(await identity(from), info.network, info.chain, info.nonce, body);
   await nodePost(node, '/api/submit', signed.tx);
   return txId(signed.tx);
 }

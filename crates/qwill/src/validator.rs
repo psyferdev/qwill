@@ -27,7 +27,7 @@
 
 use crate::home::{create_private_dir, Home};
 use crate::{hex, Result};
-use qwill_chain::Wallet;
+use qwill_chain::{ChainId, Network, Wallet};
 use qwill_votes::{FileStore, VoteKey, MAX_HEIGHT};
 use rand_core::{OsRng, RngCore};
 use std::fs;
@@ -46,11 +46,14 @@ const DEFAULT_HEIGHT: u8 = 10;
 const FIRST_SEQ: u32 = 1;
 
 pub const USAGE: &str = "\
-usage: qwill validator new [--height N] [--first-slot N]
-       qwill validator show [--first-slot N]
+usage: qwill validator new [--height N] [--first-slot N] [--network NET] [--genesis ID]
+       qwill validator show [--first-slot N] [--network NET] [--genesis ID]
 
   --height N       the vote key lasts 2^N slots (default 10, at most the key limit)
   --first-slot N   the slot the vote key starts voting (default 0: a founder)
+  --network NET    testnet (default) or mainnet: the announcement is only valid there
+  --genesis ID     the running chain's genesis id, for a seat application
+                   (--first-slot above 0); a founder's announcement has none
 
 `new` makes the identity key and the vote key in $QWILL_HOME and prints the
 validator's address and its announcement (hex). Put the announcement in a
@@ -60,6 +63,31 @@ genesis file as `founder <hex>`; check the file with `qwill genesis check`.
 struct Options {
     height: u8,
     first_slot: u64,
+    network: Network,
+    /// The running chain's genesis id, for a seat application.
+    genesis: Option<[u8; 32]>,
+}
+
+impl Options {
+    /// What the announcement is signed for (QW-11). A founder's is written
+    /// into a genesis file before the genesis id exists; an application
+    /// names the chain it applies to.
+    fn chain(&self) -> Result<ChainId> {
+        match (self.first_slot, self.genesis) {
+            (0, None) => Ok(ChainId::founding(self.network)),
+            (0, Some(_)) => Err(
+                "a founder (--first-slot 0) belongs in a genesis file, which has no id yet: \
+                     leave out --genesis"
+                    .into(),
+            ),
+            (_, Some(genesis)) => Ok(ChainId::new(self.network, genesis)),
+            (_, None) => Err(
+                "a seat application must name its chain: pass --genesis with the \
+                 chain's genesis id (`chain` in the node's /api/account answer)"
+                    .into(),
+            ),
+        }
+    }
 }
 
 pub fn run(args: &[String]) -> Result<ExitCode> {
@@ -84,6 +112,8 @@ fn parse(args: &[String]) -> Result<Options> {
     let mut options = Options {
         height: DEFAULT_HEIGHT,
         first_slot: 0,
+        network: Network::Testnet,
+        genesis: None,
     };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -91,6 +121,22 @@ fn parse(args: &[String]) -> Result<Options> {
             "--height" => options.height = args.next().ok_or("--height needs a number")?.parse()?,
             "--first-slot" => {
                 options.first_slot = args.next().ok_or("--first-slot needs a number")?.parse()?
+            }
+            "--network" => {
+                let name = args.next().ok_or("--network needs testnet or mainnet")?;
+                options.network =
+                    Network::parse(name).ok_or("--network must be testnet or mainnet")?;
+            }
+            "--genesis" => {
+                let text = args
+                    .next()
+                    .ok_or("--genesis needs the genesis id (64 hex digits)")?;
+                let bytes = hex::decode(text.trim_start_matches("0x"))?;
+                options.genesis = Some(
+                    bytes
+                        .try_into()
+                        .map_err(|_| "--genesis is 32 bytes: 64 hex digits")?,
+                );
             }
             other => return Err(format!("unknown option `{other}`").into()),
         }
@@ -106,6 +152,8 @@ fn identity_dir(home: &Home) -> PathBuf {
 }
 
 fn new(options: &Options) -> Result<()> {
+    // Check what the announcement will be for before making any file.
+    let chain = options.chain()?;
     let home = Home::locate()?;
     let _lock = home.lock()?;
     let dir = identity_dir(&home);
@@ -136,7 +184,8 @@ fn new(options: &Options) -> Result<()> {
     write_private(&file, &seed)?;
 
     let mut identity = Wallet::new("validator", &seed)?;
-    let announcement = identity.announce(FIRST_SEQ, options.first_slot, &public)?;
+    let announcement =
+        identity.announce(chain, FIRST_SEQ, options.first_slot, &public)?;
     println!("validator made");
     println!("address:      {}", identity.address);
     println!(
@@ -171,7 +220,8 @@ fn show(options: &Options) -> Result<()> {
     let public = key.public_key();
 
     let mut identity = Wallet::new("validator", &seed)?;
-    let announcement = identity.announce(FIRST_SEQ, options.first_slot, &public)?;
+    let announcement =
+        identity.announce(options.chain()?, FIRST_SEQ, options.first_slot, &public)?;
     println!("address:      {}", identity.address);
     println!(
         "vote key:     {} slots, {} left",

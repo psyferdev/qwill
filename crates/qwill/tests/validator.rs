@@ -29,7 +29,11 @@ fn err(output: &Output) -> String {
 /// Makes a validator in its own home. Returns `(address, announcement hex)`.
 fn make(tag: &str) -> (String, String) {
     let home = home(tag);
-    let made = qwill(&home, &["validator", "new", "--height", "5"]);
+    // A founder's announcement is signed for one network (QW-11).
+    let made = qwill(
+        &home,
+        &["validator", "new", "--height", "5", "--network", "mainnet"],
+    );
     assert!(made.status.success(), "{}", err(&made));
     let text = out(&made);
     let field = |name: &str| {
@@ -155,4 +159,31 @@ fn a_mainnet_genesis_is_checked_for_the_exact_supply() {
         .success());
     assert!(err(&qwill(&any, &["genesis", "check", "/no/such/file"])).contains("cannot read"));
     assert!(!qwill(&any, &["genesis"]).status.success());
+}
+
+#[test]
+fn qw11_a_seat_application_must_name_its_chain() {
+    let home = home("apply");
+    let bare = qwill(
+        &home,
+        &["validator", "new", "--height", "5", "--first-slot", "2664"],
+    );
+    assert!(!bare.status.success());
+    assert!(err(&bare).contains("--genesis"), "{}", err(&bare));
+    let genesis = "ab".repeat(32);
+    let named = qwill(
+        &home,
+        &[
+            "validator",
+            "new",
+            "--height",
+            "5",
+            "--first-slot",
+            "2664",
+            "--genesis",
+            &genesis,
+        ],
+    );
+    assert!(named.status.success(), "{}", err(&named));
+    let _ = std::fs::remove_dir_all(&home);
 }
