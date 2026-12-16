@@ -67,8 +67,9 @@ usage: qwill runtime info
   --no-wait        do not wait for the transaction to land
 
 The runtime is the chain's rules for fees, transfers and rewards: an RV64IM
-program in chain state. A seat holder proposes a new one (build it with
-runtime/build.sh); once more than two thirds of the voting seats approve, it
+program in chain state. A validator with a live vote key proposes a new one
+(build it with runtime/build.sh); it must pass a smoke test. Once more than
+two thirds of the validators with live vote keys approve, it
 takes over at the start of an epoch at least one epoch later. HASH is the
 proposal's 0x hash, as `qwill runtime info` shows it.
 ";

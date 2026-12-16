@@ -6,7 +6,7 @@ publish.workspace = true
 
 [dependencies]
 # Signature schemes
-ed25519-dalek = { version = "2", features = ["rand_core"] } # baseline only, NOT quantum-safe
+ed25519-dalek = "3" # baseline only, NOT quantum-safe
 fn-dsa = "0.4.0"  # Falcon; FIPS 206 not final, keys may not survive the final standard
 fips204 = "0.5.0" # ML-DSA, pure Rust
 fips205 = "0.5.0" # SLH-DSA

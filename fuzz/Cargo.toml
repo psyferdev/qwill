@@ -1,0 +1,79 @@
+# Fuzz targets for every place untrusted bytes enter Qwill.
+# Run with cargo-fuzz (nightly): `cargo +nightly fuzz run <target>`.
+# Its own workspace, so the main build never needs nightly or libFuzzer.
+[package]
+name = "qwill-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+qwill-chain = { path = "../crates/chain" }
+qwill-contracts = { path = "../crates/contracts" }
+qwill-rv = { path = "../crates/rv" }
+qwill-vm = { path = "../crates/vm" }
+
+[workspace]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "tx_decode"
+path = "fuzz_targets/tx_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "genesis_parse"
+path = "fuzz_targets/genesis_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "journal_parse"
+path = "fuzz_targets/journal_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "elf_load"
+path = "fuzz_targets/elf_load.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rv_exec"
+path = "fuzz_targets/rv_exec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vm_program"
+path = "fuzz_targets/vm_program.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "runtime_load"
+path = "fuzz_targets/runtime_load.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "contract_dispatch"
+path = "fuzz_targets/contract_dispatch.rs"
+test = false
+doc = false
+bench = false

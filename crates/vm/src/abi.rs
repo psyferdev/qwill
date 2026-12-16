@@ -56,11 +56,19 @@ pub fn section<'e>(elf: &'e [u8], name: &str) -> Option<&'e [u8]> {
     let names_len = u64_at(elf, field(shstrndx, 32)?)?;
     let names = elf.get(names_at..names_at.checked_add(names_len)?)?;
 
+    // Each section's name is compared over `name` and its NUL only, never
+    // scanned to the end of the table: a crafted file with thousands of
+    // sections and one long name made this quadratic (QW-26).
+    let wanted = name.len();
     for i in 0..shnum {
         let name_at = u32_at(elf, header(i)?)? as usize;
-        let this = names.get(name_at..)?;
-        let this = &this[..this.iter().position(|&b| b == 0)?];
-        if this != name.as_bytes() {
+        let Some(this) = name_at
+            .checked_add(wanted + 1)
+            .and_then(|end| names.get(name_at..end))
+        else {
+            continue;
+        };
+        if &this[..wanted] != name.as_bytes() || this[wanted] != 0 {
             continue;
         }
         if u32_at(elf, field(i, 4)?)? == SHT_NOBITS {

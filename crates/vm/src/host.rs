@@ -133,6 +133,12 @@ impl Host<'_, '_> {
                     return Err(Error::BadInput);
                 }
                 // A contract cannot emit something the decoder would not accept.
+                //
+                // Any typed event may be emitted (an SDK token emits
+                // `Transfer` like a native one), so an event means something
+                // only together with its emitter, which every outcome
+                // records. Nothing on the chain reads events; balances come
+                // from state. Tools must check the emitter (QW-40).
                 let event = Event::decode(&read(cx, a(0), a(1))?)?;
                 self.ctx.emit(event)?;
             }

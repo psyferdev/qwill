@@ -1,4 +1,4 @@
-//! Regression tests for the December 2026 security review (QW-14), built
+//! Regression tests for the December 2026 security review (QW-14, QW-26), built
 //! from the VM review's proof of concept.
 
 //! Audit PoCs (review-vm). Hand-assembled RV64IM contracts run through the
@@ -160,4 +160,45 @@ fn qw14_return_read_pays_for_every_copy() {
         "{copies} copies of 120 KiB before running out of gas ({:?})",
         dt
     );
+}
+
+#[test]
+fn qw26_the_abi_section_scan_is_linear() {
+    let exit0 = [addi(A0, 0, 0), addi(A7, 0, 0), ECALL];
+    let mut f = elf(&exit0, &[]);
+    let budget = qwill_vm::MAX_PROGRAM_LEN - f.len();
+    let n = budget / 2; // name table
+    let s = (budget - n - 8) / 64; // section headers
+    let names_at = f.len();
+    f.extend(std::iter::repeat_n(b'a', n - 1));
+    f.push(0);
+    while !f.len().is_multiple_of(8) {
+        f.push(0);
+    }
+    let shoff = f.len();
+    for _ in 0..s {
+        let mut h = [0u8; 64];
+        h[4..8].copy_from_slice(&1u32.to_le_bytes()); // PROGBITS, sh_name = 0
+        h[24..32].copy_from_slice(&(names_at as u64).to_le_bytes());
+        h[32..40].copy_from_slice(&(n as u64).to_le_bytes());
+        f.extend_from_slice(&h);
+    }
+    f[40..48].copy_from_slice(&(shoff as u64).to_le_bytes());
+    f[58..60].copy_from_slice(&64u16.to_le_bytes());
+    f[60..62].copy_from_slice(&(s as u16).to_le_bytes());
+    f[62..64].copy_from_slice(&0u16.to_le_bytes());
+    assert!(f.len() <= qwill_vm::MAX_PROGRAM_LEN);
+    assert!(Vm::new().load(&f).is_ok());
+    let t = Instant::now();
+    let abi = qwill_vm::abi_of(&f);
+    let took = t.elapsed();
+    println!(
+        "abi_of on a {} byte ELF ({s} sections x {n} byte names): {took:?}",
+        f.len()
+    );
+    assert!(abi.is_none());
+    // It took 186 ms before (quadratic); now a few microseconds. The bound
+    // is loose so slow CI machines pass, and checked in release builds only.
+    #[cfg(not(debug_assertions))]
+    assert!(took.as_millis() < 20, "{took:?}");
 }

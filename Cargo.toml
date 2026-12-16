@@ -11,6 +11,9 @@ publish = false
 opt-level = 3
 lto = "fat"
 codegen-units = 1
+# Arithmetic that overflows panics in release too, rather than wrapping
+# into a wrong balance (QW-42).
+overflow-checks = true
 
 # Post-quantum crypto is painfully slow unoptimized; keep `cargo test` usable.
 [profile.test]

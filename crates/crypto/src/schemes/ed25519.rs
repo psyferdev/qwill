@@ -4,7 +4,7 @@ use crate::error::{Error, Result};
 use crate::scheme::{as_array, PreparedKey, Scheme, Signer};
 use crate::schemes::ids;
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
-use rand_core::OsRng;
+use rand_core::{OsRng, RngCore};
 
 const PK_LEN: usize = 32;
 const SIG_LEN: usize = 64;
@@ -34,7 +34,13 @@ impl Scheme for Ed25519 {
     }
 
     fn generate(&self) -> Result<Box<dyn Signer>> {
-        Ok(Box::new(Key(SigningKey::generate(&mut OsRng))))
+        // The key from 32 random bytes, so this crate's random source is
+        // used whatever rand_core version ed25519-dalek is built with.
+        let mut seed = zeroize::Zeroizing::new([0u8; 32]);
+        OsRng
+            .try_fill_bytes(seed.as_mut())
+            .map_err(|_| Error::Backend("OS random number generator failed"))?;
+        Ok(Box::new(Key(SigningKey::from_bytes(&seed))))
     }
 
     fn prepare(&self, pk: &[u8]) -> Result<Box<dyn PreparedKey>> {

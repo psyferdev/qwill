@@ -278,10 +278,15 @@ impl Runtime {
         match result {
             Ok(out) => match api::Applied::decode(&out) {
                 Some(applied) => Applied::Ran { applied, effect },
-                None => Applied::Crashed {
-                    reason: "malformed APPLY answer".into(),
-                    effect,
-                },
+                None => {
+                    // Undo what it wrote since its last savepoint, as for
+                    // any other crash: the report says it did not run (QW-27).
+                    host.rollback();
+                    Applied::Crashed {
+                        reason: "malformed APPLY answer".into(),
+                        effect,
+                    }
+                }
             },
             Err(reason) => Applied::Crashed { reason, effect },
         }

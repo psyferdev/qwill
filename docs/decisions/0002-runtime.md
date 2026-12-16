@@ -55,19 +55,29 @@ never take over the chain:
 
 ## The upgrade vote
 
-1. A voting seat sends `ProposeRuntime { code }`, paying base fee plus
-   10 per byte. The node loads the code, calls `VERSION`, and requires the name
-   `qwill-runtime` and a version above the current one. One proposal at a time.
-   The proposer's approval counts.
-2. Voting seats send `ApproveRuntime { hash }`.
-3. When approvals from seats still voting exceed two thirds
-   (`voting * 2 / 3 + 1`), it is scheduled at
+Governance is handled by the node itself (`Chain::apply_governance`), not by
+the runtime: a broken runtime must never be able to block its own
+replacement. The runtime's old PROPOSE and APPROVE ecalls are retired.
+
+1. A validator with a live vote key sends `ProposeRuntime { code }`, paying
+   the fee cap. The node loads the code, calls `VERSION`, and requires the
+   name `qwill-runtime` and a version above the current one. It then runs a
+   smoke test on throwaway state (a transfer, fee quote, `END_BLOCK`); code
+   that fails it is refused. One proposal at a time. The proposer's approval
+   counts.
+2. Validators with live vote keys send `ApproveRuntime { hash }`.
+3. When approvals from validators with live keys exceed two thirds of them
+   (`n * 2 / 3 + 1`, counted over `Chain::validators(slot)`), it is scheduled at
    `next_epoch_start(slot) + 1 epoch`. Operators always get at least a full
    epoch (2,664 slots, about three hours) of notice.
 4. The first final block at or after that slot swaps the runtime **before**
    its transactions run, so a block never mixes rules. `Finalized::upgraded`
    records it, and `/api/runtime` and `qwill runtime info` show it.
-5. A proposal not approved within two epochs lapses.
+5. A proposal not approved within two epochs lapses, and its proposer waits
+   two more epochs before it may propose again.
+
+Limits on the runtime: 2M gas and at most `8 x MAX_SEATS + 64` ledger writes
+per call.
 
 Upgrades replay deterministically: a node rebuilding from the block journal
 meets the same proposal transactions and swaps at the same block.
