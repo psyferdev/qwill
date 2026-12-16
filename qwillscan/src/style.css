@@ -235,3 +235,15 @@ tbody tr:hover td { background: color-mix(in srgb, var(--panel) 70%, transparent
   nav { order: 3; width: 100%; overflow-x: auto; }
   h1 { font-size: 1.7rem; }
 }
+
+/* A node other than the default is in use (QW-28). */
+.other-node {
+  padding: 0.6rem 1rem;
+  background: color-mix(in srgb, var(--money) 16%, var(--bg));
+  border-bottom: 1px solid color-mix(in srgb, var(--money) 45%, transparent);
+  color: var(--text);
+  font-size: 0.9rem;
+  text-align: center;
+}
+.other-node[hidden] { display: none; }
+.other-node code { overflow-wrap: anywhere; }

@@ -764,6 +764,16 @@ fn a_public_node_signs_for_nobody_and_opens_only_what_it_was_told() {
         assert_eq!(status, 400, "{target}: {body}");
         assert!(body.contains("signs for nobody"), "{target}: {body}");
     }
+    // No anonymous pages on the public node's own domain (QW-29).
+    let (status, _, refused) = raw(
+        &node,
+        "POST",
+        "/api/space/preview",
+        &[],
+        &form(&[("html", "<h1>login here</h1>")]),
+    );
+    assert_eq!(status, 400, "{refused}");
+    assert!(refused.contains("previews are off"), "{refused}");
     // Reading, quoting and submitting signed transactions still work.
     let (status, state) = get(&node, "/api/state");
     assert_eq!(status, 200);
@@ -1115,4 +1125,24 @@ fn qw17_the_faucet_counts_visitors_by_slash_64_and_reads_every_forwarded_line() 
     let (status, body) = tap(&to(4), &["198.51.100.1, 203.0.113.9"]);
     assert_eq!(status, 200, "{body}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn qw41_a_second_host_or_length_header_is_refused() {
+    let node = start(&[]);
+    let host = format!("127.0.0.1:{}", node.port);
+    let (status, body) = call(
+        &node,
+        "GET",
+        "/api/state",
+        &[("Host", &host), ("Host", "evil.test")],
+    );
+    assert_eq!(status, 400, "{body}");
+    let (status, body) = call(
+        &node,
+        "POST",
+        "/api/submit",
+        &[("Content-Length", "0"), ("Content-Length", "5")],
+    );
+    assert_eq!(status, 400, "{body}");
 }

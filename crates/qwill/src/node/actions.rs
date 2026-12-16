@@ -235,7 +235,14 @@ fn deploy_quote(node: &Node, request: &Request) -> Reply {
         .flag("ok", true)
         .num("bytes", elf.len() as u64)
         .num("gas_limit", gas_limit)
-        .big("fee_cap", fee_cap(&body))
+        // The runtime in force sets the price (QW-41).
+        .big(
+            "fee_cap",
+            node.net
+                .chain()
+                .fee_cap(&body)
+                .unwrap_or_else(|_| fee_cap(&body)),
+        )
         .str("contract", &contract.to_string())
         .flag("exists", node.net.chain().contracts.contains(contract))
         .finish())

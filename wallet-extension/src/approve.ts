@@ -47,7 +47,13 @@ function site(origin: string): HTMLElement {
 
 function buttons(yes: string): HTMLElement {
   const status = h('p', { class: 'note' });
-  const approve = h('button', { class: 'primary' }, yes);
+  const approve = h('button', { class: 'primary' }, yes) as HTMLButtonElement;
+  // Not clickable for a moment after the window opens, so a click meant for
+  // the page underneath cannot approve (QW-31).
+  approve.disabled = true;
+  setTimeout(() => {
+    approve.disabled = false;
+  }, 600);
   approve.addEventListener('click', () => void busy(approve, status, () => ask('decide', { id, approve: true })));
   return h(
     'div',
@@ -89,6 +95,9 @@ function request(p: Pending): HTMLElement {
     h('h1', {}, s.title),
     site(p.origin),
     s.warning ? h('p', { class: 'warning' }, s.warning) : null,
+    s.siteNote
+      ? h('blockquote', { class: 'site-note' }, h('span', { class: 'muted small' }, 'The site wrote this; the wallet did not check it:'), h('p', {}, s.siteNote))
+      : null,
     h(
       'div',
       { class: 'paying' },

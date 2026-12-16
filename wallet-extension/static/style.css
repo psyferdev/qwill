@@ -51,6 +51,8 @@ button.icon { width: 2.4rem; padding: 0; flex: none; }
 .sites li { display: flex; justify-content: space-between; gap: .5rem; align-items: center; font: .8rem var(--mono); overflow-wrap: anywhere; }
 .site { margin: 0; padding: .55rem .7rem; background: var(--panel); border-radius: 10px; overflow-wrap: anywhere; }
 .warning { margin: 0; padding: .6rem .7rem; border-left: 3px solid var(--money); background: #2a2019; border-radius: 0 10px 10px 0; }
+.site-note { margin: 0; padding: .6rem .7rem; border: 1px dashed var(--line, #3a4250); border-radius: 10px; }
+.site-note p { margin: .25rem 0 0; overflow-wrap: anywhere; }
 .paying { display: flex; gap: .6rem; align-items: baseline; flex-wrap: wrap; }
 .paying strong { font: 400 1.6rem var(--display); color: var(--accent); }
 .details { margin: 0; display: grid; border-top: 1px solid var(--line); }

@@ -239,6 +239,16 @@ const PREVIEW_MINUTES: u64 = 15;
 /// `POST /api/space/preview` (body: html, js, css): keeps a draft and says
 /// where to see it. Signs nothing, so a public node allows it.
 pub fn preview(node: &mut Node, request: &Request) -> Reply {
+    // A public node does not host anonymous pages on its own domain: anyone
+    // could put up a phishing page there for free (QW-29). Preview on your
+    // own node (`qwill devnet --serve`) instead.
+    if super::http::access().public {
+        return Err(
+            "previews are off on a public node; preview on your own node \
+                    (`qwill devnet --serve`), then publish here"
+                .into(),
+        );
+    }
     let html = request.field("html").unwrap_or_default();
     let js = request.field("js").unwrap_or_default();
     let css = request.field("css").unwrap_or_default();

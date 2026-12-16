@@ -331,14 +331,16 @@ async function prepare(params: any, from: string): Promise<Prepared> {
       const body = encodeCallWithBody(contract, gas, value, input);
       const described = await describeCall(node, contract, input);
       const details: [string, string][] = [['contract', described.contract], ...described.args];
-      if (typeof params.what === 'string' && params.what.trim()) {
-        details.push(['the site says', params.what.trim().slice(0, 140)]);
-      }
+      // The site's own words are kept apart from what the wallet read, and
+      // labelled as unchecked (QW-31).
+      const siteNote =
+        typeof params.what === 'string' && params.what.trim() ? params.what.trim().slice(0, 140) : undefined;
       return {
         body,
         summary: {
           title: described.title,
           details,
+          siteNote,
           coins: coinLines(value),
           feeCap: money(BigInt(quote.fee_cap)),
           // The chain is shown too: a signature is only valid on it (QW-11).
@@ -353,7 +355,9 @@ async function prepare(params: any, from: string): Promise<Prepared> {
       const salt = integer(params.salt ?? 0, 'salt', 0n, U64_MAX);
       const gas = integer(params.gas ?? 1_000_000, 'gas', 1n, U64_MAX);
       const body = encodeDeployBody(salt, gas, code, init);
-      const fee = 1_000n + gas * 10n + BigInt(code.length) * 10n;
+      // The node's price, from the runtime in force, not a fixed list (QW-41).
+      const quote = await nodePost(node, `/api/deploy/quote?from=${from}&salt=${salt}&gas=${gas}`, bytesToHex(code));
+      const fee = BigInt(quote.fee_cap);
       return {
         body,
         summary: {
@@ -392,6 +396,13 @@ const waiting = new Map<string, Waiting>();
 type Request = Pending extends infer P ? (P extends unknown ? Omit<P, 'id'> : never) : never;
 
 async function ask(request: Request): Promise<boolean> {
+  // One prompt per site at a time: a site cannot flood the screen with
+  // windows, or time one to open under the cursor (QW-31).
+  for (const entry of waiting.values()) {
+    if (entry.pending.origin === request.origin) {
+      throw new Error('a request from this site is already waiting for you');
+    }
+  }
   const id = bytesToHex(crypto.getRandomValues(new Uint8Array(8)));
   const pending = { ...request, id } as Pending;
   return new Promise((resolve) => {
@@ -438,9 +449,12 @@ async function provider(origin: string, method: string, params: any): Promise<un
     case 'qwill_accounts':
       return isConnected && (await local<Vault>('vault')) ? [await selected()] : [];
     case 'qwill_network': {
+      // Only for connected sites, and never the node's address, which may be
+      // a private or local host (QW-31).
+      if (!isConnected) throw ERRORS.unauthorized;
       const { node } = await settings();
       const info = await nodeGet(node, `/api/account?address=0x${'00'.repeat(20)}`);
-      return { network: info.network, node };
+      return { network: info.network, chain: info.chain };
     }
     case 'qwill_sendTransaction': {
       if (!isConnected) throw ERRORS.unauthorized;

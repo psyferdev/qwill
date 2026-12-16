@@ -546,7 +546,12 @@ export function settings() {
         async submit(event) {
           event.preventDefault();
           const before = api.node();
-          api.setNode(input.value);
+          try {
+            api.setNode(input.value);
+          } catch (error) {
+            note.textContent = error.message;
+            return;
+          }
           note.textContent = "Checking the node…";
           try {
             const state = await api.get("/api/state");

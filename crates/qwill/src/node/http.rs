@@ -231,6 +231,11 @@ pub fn read_request(stream: &TcpStream, port: u16) -> Result<Request, Refused> {
         }
         if let Some((name, value)) = header.split_once(':') {
             match name.trim().to_ascii_lowercase().as_str() {
+                // A second Host or Content-Length is how requests get
+                // smuggled past proxies: refuse it outright (QW-41).
+                "host" if !host.is_empty() => {
+                    return Err(Refused::Bad("more than one Host header"));
+                }
                 "host" => host = value.trim().to_string(),
                 "origin" => origin = Some(value.trim().to_string()),
                 "x-forwarded-for" => {
@@ -238,6 +243,9 @@ pub fn read_request(stream: &TcpStream, port: u16) -> Result<Request, Refused> {
                     forwarded = Some(value.trim().to_string());
                 }
                 "range" => range = Some(value.trim().to_string()),
+                "content-length" if length.is_some() => {
+                    return Err(Refused::Bad("more than one Content-Length header"));
+                }
                 "content-length" => {
                     let parsed: usize = value
                         .trim()

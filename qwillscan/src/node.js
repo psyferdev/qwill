@@ -22,11 +22,30 @@ function clean(url) {
 
 let current = clean(stored() || DEFAULT_NODE);
 
-/** Takes `?node=` from the address bar, once, and keeps it. */
+/**
+ * Whether `url` may be read: https, or http on this machine (a local node).
+ * Anything else (plain http elsewhere, javascript:, data:) is refused.
+ */
+export function acceptable(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "https:") return true;
+    return parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Takes `?node=` from the address bar for this visit only. It is never saved
+ * (only Settings saves a node), and the page shows a banner while it is in
+ * use: a shared link cannot quietly point this browser at another node for
+ * good (QW-28).
+ */
 export function adoptFromLocation() {
   const asked = new URLSearchParams(location.search).get("node");
   if (!asked) return;
-  setNode(asked);
+  if (acceptable(asked)) current = clean(asked);
   const url = new URL(location.href);
   url.searchParams.delete("node");
   history.replaceState(null, "", url);
@@ -37,6 +56,9 @@ export const isDefault = () => current === clean(DEFAULT_NODE);
 export const defaultNode = () => clean(DEFAULT_NODE);
 
 export function setNode(url) {
+  if (clean(url) && !acceptable(clean(url))) {
+    throw new Error("A node address must start with https:// (or http://localhost for your own node).");
+  }
   current = clean(url) || clean(DEFAULT_NODE);
   try {
     if (current === clean(DEFAULT_NODE)) localStorage.removeItem(KEY);

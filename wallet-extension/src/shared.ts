@@ -64,6 +64,8 @@ export type Summary = {
   feeCap: string;
   network: string;
   warning?: string;
+  /** Free text from the site: shown apart, as unchecked. */
+  siteNote?: string;
 };
 
 export type ProviderError = { code: number; message: string };

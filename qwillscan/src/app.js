@@ -156,9 +156,25 @@ const header = h(
   ),
 );
 
+// A node other than the default is always visible, not just in the footer:
+// what every page shows comes from that node (QW-28).
+const otherNode = h("div", { class: "other-node", role: "status" });
+function drawOtherNode() {
+  otherNode.hidden = nodeApi.isDefault() || !nodeApi.defaultNode();
+  fill(
+    otherNode,
+    "This page reads ",
+    h("code", {}, nodeApi.node() || "no node"),
+    ", not Qwillscan's own node. Everything shown comes from it. ",
+    h("a", { href: "/settings" }, "Change node"),
+  );
+}
+drawOtherNode();
+
 const footerNode = h("code");
 function drawFooter() {
   footerNode.textContent = nodeApi.node() || "no node set";
+  drawOtherNode();
 }
 drawFooter();
 const footer = h(
@@ -195,5 +211,5 @@ nodeApi
   })
   .catch(() => {});
 
-document.body.append(h("a", { class: "skip", href: "#page" }, "Skip to content"), header, main, footer);
+document.body.append(h("a", { class: "skip", href: "#page" }, "Skip to content"), otherNode, header, main, footer);
 render();
