@@ -41,6 +41,7 @@ fn next_block(chain: &Chain) -> (Block, [u8; 32]) {
         slot,
         parent: chain.head(),
         proposer: chain.leader(slot).unwrap(),
+        time_ms: chain.head_time_ms() + 4_000,
         txs: Vec::new(),
     };
     let id = block.hash();

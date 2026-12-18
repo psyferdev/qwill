@@ -61,6 +61,12 @@ pub enum Error {
     #[error("the validator set is full ({0} seats)")]
     SetFull(usize),
 
+    #[error("block time {got} ms must be after its parent's ({parent} ms)")]
+    TimeNotAfterParent { got: u64, parent: u64 },
+    #[error(
+        "block time {got} ms is more than {drift} ms ahead of this validator's clock ({now} ms)"
+    )]
+    TimeInFuture { got: u64, now: u64, drift: u64 },
     #[error("this seat starts voting at slot {joins_at}; its key can change after that")]
     SeatNotLiveYet { joins_at: u64 },
     #[error("{limit} new seats already join at slot {first_slot}; apply for a later epoch")]

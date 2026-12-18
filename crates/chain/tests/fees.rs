@@ -245,6 +245,7 @@ fn run_block(
         slot,
         parent: chain.head(),
         proposer: chain.leader(slot).unwrap(),
+        time_ms: chain.head_time_ms() + 4_000,
         txs,
     };
     let id = block.hash();

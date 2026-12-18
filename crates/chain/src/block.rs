@@ -26,6 +26,10 @@ pub struct Block {
     /// Id of the block before this one (all zeros for the first).
     pub parent: Hash,
     pub proposer: Address,
+    /// When the proposer made it: milliseconds since 1970 (UTC), by its
+    /// clock. Always later than the parent's; validators refuse to vote for a
+    /// time more than `MAX_CLOCK_DRIFT_MS` ahead of their own clock.
+    pub time_ms: u64,
     pub txs: Vec<Tx>,
 }
 
@@ -36,6 +40,7 @@ impl Block {
             .u64(self.slot)
             .raw(&self.parent)
             .address(self.proposer)
+            .u64(self.time_ms)
             .u32(self.txs.len() as u32);
         for tx in &self.txs {
             put = put.bytes(&tx.encode());

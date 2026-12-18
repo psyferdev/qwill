@@ -15,6 +15,10 @@ pub const MIN_ACTIVATION_DELAY: u64 = 6;
 /// at the next epoch start it can reach, so no seat sits bonded without voting.
 pub const JOIN_SLACK: u64 = 16;
 
+/// How far ahead of a validator's own clock a block's time may be before it
+/// refuses to vote for it. Clocks on real machines differ by seconds.
+pub const MAX_CLOCK_DRIFT_MS: u64 = 15_000;
+
 /// How many keys per account the chain remembers. The newest is the one in
 /// use (or about to be); older ones are kept so late votes near a switch can
 /// still be checked. Smaller means less state; the chain wants it small.

@@ -41,7 +41,8 @@ fn play(net: &mut Devnet, n: usize, ids: &mut Vec<Hash>) {
 /// Everything about the chain that a user could see.
 fn fingerprint(net: &Devnet) -> String {
     let chain = net.chain();
-    let mut out = format!("slot {}\n", chain.next_slot());
+    // The head's time too: a replay must give every block the time it had.
+    let mut out = format!("slot {} time {}\n", chain.next_slot(), chain.head_time_ms());
     let mut who: BTreeSet<_> = net.accounts().iter().map(|(_, a)| *a).collect();
     who.extend(net.wallets().iter().map(|(_, a)| *a));
     who.extend(chain.ledger.holders(Coin::Native).iter().map(|(a, _)| *a));

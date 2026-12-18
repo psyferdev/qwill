@@ -44,9 +44,9 @@ use crate::rewards::Utility;
 use crate::runtime::{status_error, Applied, Runtime, Upgrades, World};
 use crate::seats::Seats;
 use crate::settings::{
-    BLOCK_GAS_LIMIT, JOIN_SLACK, MAINNET_SUPPLY, MAX_SEATS, MAX_SERVED_FOR_POINTS,
-    MAX_TXS_PER_BLOCK, MIN_SEATS, POINTS_PER_TX, POINTS_PROPOSE, POINTS_VOTE, QUORUM_DEN,
-    QUORUM_NUM, SLOTS_PER_EPOCH,
+    BLOCK_GAS_LIMIT, JOIN_SLACK, MAINNET_SUPPLY, MAX_CLOCK_DRIFT_MS, MAX_SEATS,
+    MAX_SERVED_FOR_POINTS, MAX_TXS_PER_BLOCK, MIN_SEATS, POINTS_PER_TX, POINTS_PROPOSE,
+    POINTS_VOTE, QUORUM_DEN, QUORUM_NUM, SLOTS_PER_EPOCH,
 };
 use crate::tx::{Body, SignedTx, Tx};
 use crate::votekeys::{Accepted, VoteKeys};
@@ -67,6 +67,8 @@ pub struct Chain {
     /// every transaction and announcement is signed for (`chain_id`).
     genesis: Hash,
     head: Hash,
+    /// The head block's time (0 before the first block).
+    head_time_ms: u64,
     next_slot: u64,
     utility: BTreeMap<Address, Utility>,
     /// The rules for fees, transfers and rewards: an RV64IM program kept in
@@ -172,6 +174,7 @@ impl Chain {
             genesis: genesis.id(),
             // The first block must build on THIS genesis and no other.
             head: genesis.id(),
+            head_time_ms: 0,
             next_slot: 0,
             utility: BTreeMap::new(),
             runtime: Runtime::genesis(),
@@ -484,6 +487,26 @@ impl Chain {
         self.seal(block, block.hash(), &validators, voters, 0)
     }
 
+    /// The head block's time (milliseconds since 1970; 0 before any block).
+    pub fn head_time_ms(&self) -> u64 {
+        self.head_time_ms
+    }
+
+    /// What a validator checks before voting, beyond `finalize`'s rules: the
+    /// block's time is not more than `MAX_CLOCK_DRIFT_MS` past `now_ms`, its
+    /// own clock. Not part of `finalize`, which must give the same answer on
+    /// every machine and on replay.
+    pub fn check_block_time(&self, block: &Block, now_ms: u64) -> Result<()> {
+        if block.time_ms > now_ms.saturating_add(MAX_CLOCK_DRIFT_MS) {
+            return Err(Error::TimeInFuture {
+                got: block.time_ms,
+                now: now_ms,
+                drift: MAX_CLOCK_DRIFT_MS,
+            });
+        }
+        Ok(())
+    }
+
     /// The checks that do not depend on votes: the right slot, on top of the
     /// head, from this slot's leader.
     fn check_place(&self, block: &Block) -> Result<()> {
@@ -496,6 +519,12 @@ impl Chain {
         }
         if block.parent != self.head {
             return Err(Error::WrongParent);
+        }
+        if block.time_ms <= self.head_time_ms {
+            return Err(Error::TimeNotAfterParent {
+                got: block.time_ms,
+                parent: self.head_time_ms,
+            });
         }
         if block.txs.len() > MAX_TXS_PER_BLOCK {
             return Err(Error::BlockTooBig("too many transactions"));
@@ -568,10 +597,12 @@ impl Chain {
         self.record(block.proposer, &voters, &absent, served, &rewards);
 
         self.head = block_id;
+        self.head_time_ms = block.time_ms;
         self.next_slot = slot + 1;
         let released = self.release_bonds()?;
         Ok(Finalized {
             block: block_id,
+            time_ms: block.time_ms,
             parent: block.parent,
             proposer: block.proposer,
             voters: voters.into_iter().collect(),

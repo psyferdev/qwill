@@ -165,6 +165,8 @@ pub struct Devnet {
     inputs: Vec<Input>,
     /// While replaying a journal: who voted in the slot being replayed.
     trusted_voters: Option<Vec<u8>>,
+    /// Replaying: the clock reading the journal recorded for this slot.
+    replay_now_ms: Option<u64>,
     /// See `Config::secret`.
     secret: Option<[u8; 32]>,
 }
@@ -278,6 +280,7 @@ impl Devnet {
             taps: BTreeMap::new(),
             inputs: Vec::new(),
             trusted_voters: None,
+            replay_now_ms: None,
             secret: config.secret,
         })
     }
@@ -296,10 +299,12 @@ impl Devnet {
     /// `Step`. An error means the journal and the chain disagree: stop.
     pub fn replay(&mut self, input: &Input) -> Result<Option<SlotReport>> {
         let report = match input {
-            Input::Step { voters, .. } => {
+            Input::Step { voters, seen_ms } => {
                 self.trusted_voters = Some(voters.clone());
+                self.replay_now_ms = Some(*seen_ms);
                 let report = self.step();
                 self.trusted_voters = None;
+                self.replay_now_ms = None;
                 Some(report)
             }
             Input::Tx(bytes) => {
@@ -638,11 +643,9 @@ impl Devnet {
             .is_some_and(Validator::rotation_pending)
     }
 
-    /// Notes a played slot for the journal, stamped with this machine's clock.
-    fn record_step(&mut self, voters: &[u8]) {
-        let seen_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    /// Notes a played slot for the journal, with the clock reading the slot
+    /// was played at (a replay reads it back, so blocks get the same times).
+    fn record_step(&mut self, seen_ms: u64, voters: &[u8]) {
         self.inputs.push(Input::Step {
             seen_ms,
             voters: voters.to_vec(),
@@ -653,6 +656,8 @@ impl Devnet {
     /// Plays one slot and says what happened.
     pub fn step(&mut self) -> SlotReport {
         let slot = self.chain.next_slot();
+        // This machine's clock, or the reading the journal recorded.
+        let now_ms = self.replay_now_ms.unwrap_or_else(clock_ms);
         self.housekeeping(slot);
         if self.traffic {
             self.make_traffic(slot);
@@ -668,7 +673,7 @@ impl Devnet {
 
         let Some(leader) = self.chain.leader(slot) else {
             self.trusted_voters = None;
-            self.record_step(&[]);
+            self.record_step(now_ms, &[]);
             self.chain.skip_slot();
             return report(SlotResult::Skipped {
                 leader: None,
@@ -682,7 +687,7 @@ impl Devnet {
             .is_none_or(|v| !v.will_propose(slot));
         if silent {
             self.trusted_voters = None;
-            self.record_step(&[]);
+            self.record_step(now_ms, &[]);
             self.chain.skip_slot();
             return report(SlotResult::Skipped {
                 leader: Some(leader),
@@ -690,7 +695,7 @@ impl Devnet {
             });
         }
 
-        let block = self.build_block(slot, leader);
+        let block = self.build_block(slot, leader, now_ms);
         let id = block.hash();
         let set = self.chain.validators(slot);
         let result = match self.trusted_voters.take() {
@@ -704,13 +709,17 @@ impl Devnet {
                     .filter(|(i, _)| mask.get(i / 8).is_some_and(|b| b & (1 << (i % 8)) != 0))
                     .map(|(_, v)| v.address)
                     .collect();
-                self.record_step(&mask);
+                self.record_step(now_ms, &mask);
                 self.chain.finalize_trusted(&block, &voters)
             }
             None => {
                 let mut votes = Vec::new();
+                // A validator votes only for a block whose time its own clock
+                // can accept (here they share one clock, so this is the rule
+                // a networked validator applies).
+                let time_ok = self.chain.check_block_time(&block, clock_ms()).is_ok();
                 for v in &mut self.validators {
-                    if !set.contains(&v.address) {
+                    if !time_ok || !set.contains(&v.address) {
                         continue;
                     }
                     if let Some(vote) = v.vote(slot, &id) {
@@ -731,7 +740,7 @@ impl Devnet {
                         }
                     }
                 }
-                self.record_step(&mask);
+                self.record_step(now_ms, &mask);
                 result
             }
         };
@@ -778,7 +787,7 @@ impl Devnet {
     }
 
     /// Picks waiting transactions the chain will accept, up to the block limit.
-    fn build_block(&mut self, slot: u64, proposer: Address) -> Block {
+    fn build_block(&mut self, slot: u64, proposer: Address, now_ms: u64) -> Block {
         let mut nonces = BTreeMap::new();
         let mut txs = Vec::new();
         let mut later = Vec::new();
@@ -825,6 +834,8 @@ impl Devnet {
             slot,
             parent: self.chain.head(),
             proposer,
+            // Later than the parent even if this clock is behind it.
+            time_ms: now_ms.max(self.chain.head_time_ms() + 1),
             txs,
         }
     }
@@ -917,4 +928,11 @@ impl Devnet {
             );
         }
     }
+}
+
+/// This machine's clock: milliseconds since 1970 (UTC).
+fn clock_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
