@@ -73,14 +73,20 @@ fn both_backends_agree_on_valid_and_corrupted_signatures() {
                 corrupt(&mut rng, &mut bad);
             }
             let (a, b) = verdicts(&pk, &message, &bad);
-            assert_eq!(a, b, "signature disagreement, round {round}: libcrux {a}, fips204 {b}");
+            assert_eq!(
+                a, b,
+                "signature disagreement, round {round}: libcrux {a}, fips204 {b}"
+            );
             checked += 1;
         }
         for _ in 0..60 {
             let mut bad_pk = pk.clone();
             corrupt(&mut rng, &mut bad_pk);
             let (a, b) = verdicts(&bad_pk, &message, &signature);
-            assert_eq!(a, b, "public key disagreement, round {round}: libcrux {a}, fips204 {b}");
+            assert_eq!(
+                a, b,
+                "public key disagreement, round {round}: libcrux {a}, fips204 {b}"
+            );
             checked += 1;
         }
     }

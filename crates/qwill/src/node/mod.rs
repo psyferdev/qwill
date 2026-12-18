@@ -33,6 +33,7 @@ pub use actions::{parse_address, parse_coins};
 mod assets;
 mod explorer;
 pub mod http;
+mod index;
 pub use http::Access;
 mod contract_api;
 mod json;
@@ -271,6 +272,13 @@ fn run_node(
         Err(e) => return fail(e.to_string()),
     };
     let mut node = Node::new(net, options.quiet, options.pace_ms, options.limit);
+    // With `--data`, the explorer's index lives next to the journal.
+    if let Some(dir) = &options.data {
+        match explorer::Explorer::open(Some(dir)) {
+            Ok(explorer) => node.explorer = explorer,
+            Err(e) => return fail(e),
+        }
+    }
     let mut banner = node.banner(&config);
     if let Some(opened) = opened {
         let began = Instant::now();

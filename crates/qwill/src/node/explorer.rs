@@ -14,16 +14,14 @@
 //! Dev notes:
 //! - **What this is.** The chain itself keeps only what it needs to run (balances,
 //!   seats, the head). Everything shown here is recorded by the node as slots
-//!   land (`Explorer::record`), so the explorer knows only what happened since
-//!   this node started. It is **in memory and not saved**: restart the node and
-//!   it starts over. Real persistence is a later job (the chain has none yet).
-//! - **It is bounded.** At most `BLOCK_CAP` blocks and `TX_CAP` transactions are
-//!   kept; the oldest go first. A lookup of something older says it is not
-//!   recorded rather than guessing.
-//! - **Time is the node's own clock.** The chain has no clock (nodes would not
-//!   agree), so "seen" times and the block-speed stats are what *this node*
-//!   observed. They say how fast this devnet is running, nothing about the
-//!   chain's rules. The chain's own time is the slot (`SLOT_SECONDS` apiece).
+//!   land (`Explorer::record`) into an index (`index.rs`): a SQLite file next
+//!   to the journal with `--data`, memory without. The index is rebuilt from
+//!   the journal at start, so with `--data` the whole history survives a
+//!   restart, with the same ids. **Nothing is capped.**
+//! - **Two clocks.** `time_ms` is the block's own time, set by its proposer
+//!   and checked by validators (see `Chain::check_block_time`): use it for
+//!   "when". `seen_ms` is when this node played the slot; the speed stats use
+//!   it, because they describe this node.
 //! - **No floating point.** Rates are whole numbers: `…_permille` is parts per
 //!   thousand, `…_x100` is hundredths, so 1,250 permille is 125.0% and 2,350 in
 //!   `…_x100` is 23.50. The page does the formatting.
@@ -32,21 +30,18 @@
 
 use super::actions::{parse_address, Reply};
 use super::http::Request;
+use super::index::{BlockRec, Index, TxRec};
 use super::json::{array, Obj};
 use super::state::Node;
 use qwill_chain::{
-    epoch_of, spaces_address, Chain, Coin, Finalized, Hash, Reward, SlotReport, SlotResult, TxKind,
+    epoch_of, spaces_address, Chain, Coin, Finalized, Hash, SlotReport, SlotResult, TxKind,
     TxOutcome, TxReport, FEE_POOL, MAX_TXS_PER_BLOCK, SLOT_SECONDS,
 };
 use qwill_contracts::Address;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 // ── Settings ────────────────────────────────────────────────────────────
-/// Most blocks kept.
-const BLOCK_CAP: usize = 5_000;
-/// Most transactions kept.
-const TX_CAP: usize = 20_000;
 /// Slots the speed and fill stats look back over.
 const WINDOW: usize = 60;
 /// Page sizes for the lists.
@@ -54,39 +49,8 @@ const PAGE_DEFAULT: usize = 20;
 const PAGE_MAX: usize = 100;
 /// Most transactions shown on an address page.
 const ADDRESS_TXS: usize = 50;
-/// An address's list of transaction numbers is trimmed to this many.
-const ADDRESS_KEEP: usize = 2_000;
 
 // ── What is recorded ────────────────────────────────────────────────────
-struct BlockRec {
-    slot: u64,
-    hash: Hash,
-    parent: Hash,
-    proposer: Address,
-    /// Validators that could vote this slot, and votes needed.
-    validators: usize,
-    quorum: usize,
-    voters: Vec<Address>,
-    absent: Vec<Address>,
-    bad_votes: usize,
-    /// The block's transactions are the ones numbered `first_seq` onward.
-    first_seq: u64,
-    tx_count: usize,
-    gas: u64,
-    fees: u128,
-    rewards: Vec<Reward>,
-    released: Vec<(Address, u128)>,
-    seen_ms: u64,
-}
-
-struct TxRec {
-    seq: u64,
-    slot: u64,
-    index: usize,
-    report: TxReport,
-    seen_ms: u64,
-}
-
 /// What the stats need to know about one played slot.
 struct Sample {
     slot: u64,
@@ -98,12 +62,8 @@ struct Sample {
     validators: usize,
 }
 
-#[derive(Default)]
 pub struct Explorer {
-    blocks: VecDeque<BlockRec>,
-    txs: BTreeMap<u64, TxRec>,
-    by_id: HashMap<Hash, u64>,
-    by_address: HashMap<Address, Vec<u64>>,
+    index: Index,
     next_seq: u64,
     window: VecDeque<Sample>,
     txs_total: u64,
@@ -113,7 +73,40 @@ pub struct Explorer {
     gas_total: u128,
 }
 
+impl Default for Explorer {
+    fn default() -> Self {
+        Self::with_index(Index::in_memory())
+    }
+}
+
 impl Explorer {
+    /// An explorer keeping its index in `dir/explorer.db` (`None`: memory).
+    pub fn open(dir: Option<&std::path::Path>) -> Result<Self, String> {
+        Index::open(dir).map(Self::with_index)
+    }
+
+    fn with_index(index: Index) -> Self {
+        Self {
+            index,
+            next_seq: 0,
+            window: VecDeque::new(),
+            txs_total: 0,
+            txs_ok: 0,
+            txs_failed: 0,
+            fees_total: 0,
+            gas_total: 0,
+        }
+    }
+
+    /// Many slots are coming at once (a journal replay): write them together.
+    pub fn begin_batch(&mut self) {
+        self.index.begin();
+    }
+
+    pub fn end_batch(&mut self) {
+        self.index.commit();
+    }
+
     /// Records one played slot. `seen_ms` is the node's clock, milliseconds
     /// since 1970.
     pub fn record(&mut self, report: &SlotReport, seen_ms: u64) {
@@ -140,78 +133,24 @@ impl Explorer {
 
     fn record_block(&mut self, report: &SlotReport, done: &Finalized, seen_ms: u64) {
         let first_seq = self.next_seq;
-        for (index, tx) in done.txs.iter().enumerate() {
-            let seq = self.next_seq;
-            self.next_seq += 1;
-            self.by_id.insert(tx.id, seq);
-            for who in involved(tx) {
-                let list = self.by_address.entry(who).or_default();
-                if list.last() != Some(&seq) {
-                    list.push(seq);
-                }
-                if list.len() > ADDRESS_KEEP * 2 {
-                    list.drain(..ADDRESS_KEEP);
-                }
-            }
+        self.next_seq += done.txs.len() as u64;
+        for tx in &done.txs {
             self.txs_total += 1;
             match tx.outcome {
                 TxOutcome::Failed { .. } | TxOutcome::Rejected { .. } => self.txs_failed += 1,
                 _ => self.txs_ok += 1,
             }
-            self.txs.insert(
-                seq,
-                TxRec {
-                    seq,
-                    slot: report.slot,
-                    index,
-                    report: tx.clone(),
-                    seen_ms,
-                },
-            );
-        }
-        while self.txs.len() > TX_CAP {
-            if let Some((_, old)) = self.txs.pop_first() {
-                self.by_id.remove(&old.report.id);
-            }
         }
         self.fees_total += done.fees;
         self.gas_total += u128::from(done.gas_used);
-        self.blocks.push_back(BlockRec {
-            slot: report.slot,
-            hash: done.block,
-            parent: done.parent,
-            proposer: done.proposer,
-            validators: report.validators,
-            quorum: done.quorum,
-            voters: done.voters.clone(),
-            absent: done.absent.clone(),
-            bad_votes: done.bad_votes,
+        self.index.add_block(
+            report.slot,
+            report.validators,
+            done,
             first_seq,
-            tx_count: done.txs.len(),
-            gas: done.gas_used,
-            fees: done.fees,
-            rewards: done.rewards.clone(),
-            released: done.released.iter().map(|r| (r.who, r.amount)).collect(),
             seen_ms,
-        });
-        if self.blocks.len() > BLOCK_CAP {
-            self.blocks.pop_front();
-        }
-    }
-
-    fn block_at(&self, slot: u64) -> Option<&BlockRec> {
-        self.blocks
-            .binary_search_by_key(&slot, |b| b.slot)
-            .ok()
-            .map(|i| &self.blocks[i])
-    }
-
-    fn block_by_hash(&self, hash: &Hash) -> Option<&BlockRec> {
-        self.blocks.iter().rev().find(|b| &b.hash == hash)
-    }
-
-    fn tx_by_id(&self, id: &Hash) -> Option<&TxRec> {
-        self.by_id.get(id).and_then(|seq| self.txs.get(seq))
+            involved,
+        );
     }
 }
 
@@ -235,6 +174,19 @@ fn involved(tx: &TxReport) -> Vec<Address> {
         _ => {}
     }
     who
+}
+
+/// A transaction's events and the contract that emitted each, if it ran.
+fn events_of(outcome: &TxOutcome) -> Option<(&Vec<qwill_contracts::Event>, &Vec<Address>)> {
+    match outcome {
+        TxOutcome::Ok {
+            events, emitters, ..
+        }
+        | TxOutcome::Deployed {
+            events, emitters, ..
+        } => Some((events, emitters)),
+        _ => None,
+    }
 }
 
 /// The node's clock in milliseconds since 1970.
@@ -309,7 +261,7 @@ fn kind_name(kind: &TxKind) -> &'static str {
 // ── Everything below reads the node ─────────────────────────────────────
 impl Node {
     /// `GET /api/logs?contract=&topic=&before=&limit=`: contracts' `Log` events,
-    /// newest first, from the transactions the explorer still remembers.
+    /// newest first, from every transaction on record.
     /// `topic` matches a log's first topic (by convention, which event it
     /// is); `before` is a `seq` from an earlier page.
     pub(super) fn explorer_logs(&self, request: &Request) -> Reply {
@@ -335,46 +287,38 @@ impl Node {
             .and_then(|l| l.parse().ok())
             .unwrap_or(50)
             .clamp(1, 200);
+        let hits = self.explorer.index.logs(before, limit, contract, topic);
         let mut found = Vec::new();
         let mut last_seq = None;
-        'txs: for (seq, rec) in self.explorer.txs.range(..before).rev() {
-            let (events, emitters) = match &rec.report.outcome {
-                TxOutcome::Ok {
-                    events, emitters, ..
-                }
-                | TxOutcome::Deployed {
-                    events, emitters, ..
-                } => (events, emitters),
-                _ => continue,
-            };
-            for (index, (event, emitter)) in events.iter().zip(emitters).enumerate() {
-                let qwill_contracts::Event::Log { topics, data } = event else {
-                    continue;
-                };
-                if contract.is_some_and(|s| s != *emitter)
-                    || topic.is_some_and(|t| topics.first() != Some(&t))
-                {
-                    continue;
-                }
-                found.push(
-                    Obj::new()
-                        .num("seq", *seq)
-                        .num("slot", rec.slot)
-                        .str("tx", &hex(&rec.report.id))
-                        .num("index", index as u64)
-                        .raw("contract", &self.party(*emitter))
-                        .raw(
-                            "topics",
-                            &array(topics.iter().map(|t| format!("\"{}\"", hex(t)))),
-                        )
-                        .str("data", &crate::hex::encode(data))
-                        .finish(),
-                );
-                last_seq = Some(*seq);
-                if found.len() >= limit {
-                    break 'txs;
-                }
+        let mut rec: Option<TxRec> = None;
+        for hit in hits {
+            if rec.as_ref().is_none_or(|r| r.seq != hit.seq) {
+                rec = self.explorer.index.tx(hit.seq);
             }
+            let Some(rec) = rec.as_ref() else { continue };
+            let Some((qwill_contracts::Event::Log { topics, data }, emitter)) =
+                events_of(&rec.report.outcome).and_then(|(events, emitters)| {
+                    Some((events.get(hit.index)?, *emitters.get(hit.index)?))
+                })
+            else {
+                continue;
+            };
+            found.push(
+                Obj::new()
+                    .num("seq", rec.seq)
+                    .num("slot", rec.slot)
+                    .num("time_ms", rec.time_ms)
+                    .str("tx", &hex(&rec.report.id))
+                    .num("index", hit.index as u64)
+                    .raw("contract", &self.party(emitter))
+                    .raw(
+                        "topics",
+                        &array(topics.iter().map(|t| format!("\"{}\"", hex(t)))),
+                    )
+                    .str("data", &crate::hex::encode(data))
+                    .finish(),
+            );
+            last_seq = Some(rec.seq);
         }
         let mut out = Obj::new().flag("ok", true).raw("logs", &array(found));
         if let Some(seq) = last_seq {
@@ -416,6 +360,7 @@ impl Node {
             .num("seq", rec.seq)
             .num("slot", rec.slot)
             .num("index", rec.index as u64)
+            .num("time_ms", rec.time_ms)
             .num("seen_ms", rec.seen_ms)
             .str("kind", kind_name(&report.kind))
             .str("status", status(&report.outcome))
@@ -518,14 +463,8 @@ impl Node {
     /// A transaction's `Log` events, in order, each with the contract that
     /// emitted it, for a page to decode with that contract's ABI.
     fn logs_json(&self, outcome: &TxOutcome) -> String {
-        let (events, emitters) = match outcome {
-            TxOutcome::Ok {
-                events, emitters, ..
-            }
-            | TxOutcome::Deployed {
-                events, emitters, ..
-            } => (events, emitters),
-            _ => return "[]".to_string(),
+        let Some((events, emitters)) = events_of(outcome) else {
+            return "[]".to_string();
         };
         array(
             events
@@ -568,6 +507,7 @@ impl Node {
             .str("hash", &hex(&rec.hash))
             .str("parent", &hex(&rec.parent))
             .raw("proposer", &self.party(rec.proposer))
+            .num("time_ms", rec.time_ms)
             .num("seen_ms", rec.seen_ms)
             .num("txs", rec.tx_count as u64)
             .num("gas", rec.gas)
@@ -579,10 +519,9 @@ impl Node {
             .num("bad_votes", rec.bad_votes as u64)
             .num("epoch", epoch_of(rec.slot));
         if full {
-            let explorer = &self.explorer;
-            let txs = (rec.first_seq..rec.first_seq + rec.tx_count as u64)
-                .filter_map(|seq| explorer.txs.get(&seq))
-                .map(|tx| self.tx_json(tx));
+            let index = &self.explorer.index;
+            let txs = index.txs_of(rec);
+            let txs = txs.iter().map(|tx| self.tx_json(tx));
             out = out
                 .raw("txs_list", &array(txs))
                 .raw(
@@ -613,17 +552,12 @@ impl Node {
                             .finish()
                     })),
                 );
-            out = match explorer.block_at(rec.slot.wrapping_sub(1)) {
-                Some(prev) if rec.slot > 0 => out.num("prev_slot", prev.slot),
-                _ => out,
+            // The nearest final blocks either side (skipped slots have none).
+            out = match index.prev_slot(rec.slot) {
+                Some(slot) => out.num("prev_slot", slot),
+                None => out,
             };
-            // The next recorded block, if any.
-            let next = explorer
-                .blocks
-                .iter()
-                .find(|b| b.slot > rec.slot)
-                .map(|b| b.slot);
-            out = match next {
+            out = match index.next_slot(rec.slot) {
                 Some(slot) => out.num("next_slot", slot),
                 None => out,
             };
@@ -697,11 +631,8 @@ impl Node {
             .num("validators", chain.seats.voting_at(now) as u64)
             .num("accounts", chain.ledger.len() as u64)
             .num("contracts", chain.contracts.list().len() as u64)
-            .num("blocks_recorded", explorer.blocks.len() as u64)
-            .num(
-                "oldest_recorded_slot",
-                explorer.blocks.front().map_or(0, |b| b.slot),
-            )
+            .num("blocks_recorded", explorer.index.blocks())
+            .num("oldest_recorded_slot", explorer.index.oldest().unwrap_or(0))
             .finish()
     }
 
@@ -711,14 +642,7 @@ impl Node {
             v.parse::<u64>().map_err(|_| bad("before"))
         })?;
         let want = limit(request);
-        let mut picked: Vec<&BlockRec> = self
-            .explorer
-            .blocks
-            .iter()
-            .rev()
-            .filter(|b| b.slot < before)
-            .take(want + 1)
-            .collect();
+        let mut picked = self.explorer.index.blocks_before(before, want + 1);
         let more = picked.len() > want;
         picked.truncate(want);
         Ok(Obj::new()
@@ -734,19 +658,19 @@ impl Node {
     fn explorer_block(&self, request: &Request) -> Reply {
         let found = if let Some(slot) = request.param("slot") {
             let slot: u64 = slot.parse().map_err(|_| bad("slot"))?;
-            self.explorer.block_at(slot)
+            self.explorer.index.block_at(slot)
         } else if let Some(hash) = request.param("hash") {
             let hash = parse_hash(hash).ok_or_else(|| bad("hash"))?;
-            self.explorer.block_by_hash(&hash)
+            self.explorer.index.block_by_hash(&hash)
         } else {
             return Err("give a `slot` or a `hash`".to_string());
         };
         let rec = found.ok_or_else(|| {
-            "that block is not recorded: it is older than this node remembers, a skipped slot, or not played yet".to_string()
+            "there is no block there: a skipped slot, or one not played yet".to_string()
         })?;
         Ok(Obj::new()
             .flag("ok", true)
-            .raw("block", &self.block_json(rec, true))
+            .raw("block", &self.block_json(&rec, true))
             .finish())
     }
 
@@ -755,28 +679,11 @@ impl Node {
             v.parse::<u64>().map_err(|_| bad("before"))
         })?;
         let want = limit(request);
-        let explorer = &self.explorer;
-        let mut picked: Vec<&TxRec> = if let Some(who) = request.param("address") {
-            let who = self.account_address(who)?;
-            let mut seqs: Vec<u64> = explorer
-                .by_address
-                .get(&who)
-                .map(|list| list.iter().rev().copied().collect())
-                .unwrap_or_default();
-            seqs.retain(|seq| *seq < before);
-            seqs.iter()
-                .filter_map(|seq| explorer.txs.get(seq))
-                .take(want + 1)
-                .collect()
-        } else {
-            explorer
-                .txs
-                .range(..before)
-                .rev()
-                .map(|(_, tx)| tx)
-                .take(want + 1)
-                .collect()
+        let who = match request.param("address") {
+            Some(who) => Some(self.account_address(who)?),
+            None => None,
         };
+        let mut picked = self.explorer.index.txs_before(before, want + 1, who);
         let more = picked.len() > want;
         picked.truncate(want);
         Ok(Obj::new()
@@ -788,16 +695,18 @@ impl Node {
 
     fn explorer_tx(&self, request: &Request) -> Reply {
         let id = parse_hash(need(request, "id")?).ok_or_else(|| bad("id"))?;
-        let rec = self.explorer.tx_by_id(&id).ok_or_else(|| {
-            "that transaction is not recorded: it is older than this node remembers, or it has not landed in a block yet".to_string()
-        })?;
+        let rec =
+            self.explorer.index.tx_by_id(&id).ok_or_else(|| {
+                "no transaction with that id has landed in a block (yet)".to_string()
+            })?;
         let block = self
             .explorer
+            .index
             .block_at(rec.slot)
-            .map(|b| self.block_json(b, false));
+            .map(|b| self.block_json(&b, false));
         let mut out = Obj::new()
             .flag("ok", true)
-            .raw("tx", &self.tx_json(rec))
+            .raw("tx", &self.tx_json(&rec))
             .raw("logs", &self.logs_json(&rec.report.outcome));
         if let Some(block) = block {
             out = out.raw("block", &block);
@@ -885,16 +794,12 @@ impl Node {
                     .finish(),
             );
         }
-        let seqs: Vec<u64> = explorer
-            .by_address
-            .get(&address)
-            .map(|list| list.iter().rev().copied().collect())
-            .unwrap_or_default();
-        let recorded: Vec<&TxRec> = seqs.iter().filter_map(|s| explorer.txs.get(s)).collect();
-        out = out.num("tx_count", recorded.len() as u64).raw(
-            "txs",
-            &array(recorded.iter().take(ADDRESS_TXS).map(|t| self.tx_json(t))),
-        );
+        let recent = explorer
+            .index
+            .txs_before(u64::MAX, ADDRESS_TXS, Some(address));
+        out = out
+            .num("tx_count", explorer.index.tx_count_of(address))
+            .raw("txs", &array(recent.iter().map(|t| self.tx_json(t))));
         Ok(out.finish())
     }
 
@@ -960,19 +865,19 @@ impl Node {
         let explorer = &self.explorer;
         if !q.is_empty() && q.bytes().all(|b| b.is_ascii_digit()) {
             let slot: u64 = q.parse().map_err(|_| bad("slot"))?;
-            return match explorer.block_at(slot) {
+            return match explorer.index.block_at(slot) {
                 Some(_) => found("block", slot.to_string()),
-                None => Err(format!("no block is recorded at slot {slot}")),
+                None => Err(format!("no block at slot {slot}")),
             };
         }
         if let Some(hash) = parse_hash(q) {
-            if explorer.tx_by_id(&hash).is_some() {
+            if explorer.index.tx_by_id(&hash).is_some() {
                 return found("tx", hex(&hash));
             }
-            if let Some(block) = explorer.block_by_hash(&hash) {
+            if let Some(block) = explorer.index.block_by_hash(&hash) {
                 return found("block", block.slot.to_string());
             }
-            return Err("no recorded block or transaction has that id".to_string());
+            return Err("no block or transaction has that id".to_string());
         }
         match self.account_address(q) {
             Ok(address) => found("address", address.to_string()),

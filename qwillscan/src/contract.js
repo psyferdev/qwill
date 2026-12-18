@@ -135,7 +135,7 @@ export async function contractPanel(address) {
       fill(body, h("p", { class: "muted" }, "Reading events…"));
       try {
         const data = await api.get(`/api/logs?contract=${address}&limit=25`);
-        fill(body, data.logs.length ? await logsTable(data.logs, { showTx: true }) : h("p", { class: "empty" }, "No events this node remembers."));
+        fill(body, data.logs.length ? await logsTable(data.logs, { showTx: true }) : h("p", { class: "empty" }, "No events yet."));
       } catch (error) {
         fill(body, h("p", { class: "error" }, error.message));
       }
@@ -310,7 +310,7 @@ async function watch(id, out) {
       const ok = tx.status === "ok";
       fill(
         out,
-        h("p", {}, ok ? "Done: " : "It landed but didn't succeed: ", txLink(id), h("span", { class: "muted" }, ` in slot ${group(tx.slot)} · ${ago(tx.seen_ms)}`)),
+        h("p", {}, ok ? "Done: " : "It landed but didn't succeed: ", txLink(id), h("span", { class: "muted" }, ` in slot ${group(tx.slot)} · ${ago((tx.time_ms ?? tx.seen_ms))}`)),
         tx.reason ? h("p", { class: "error" }, tx.reason) : null,
       );
       return;

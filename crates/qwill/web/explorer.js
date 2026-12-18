@@ -28,7 +28,7 @@ export const title = "Explorer";
 export function lede(state) {
   const s = state.stats;
   if (!s) return "";
-  return `Every block, transaction and account this node has seen: ${group(s.blocks_recorded)} blocks and ${group(s.txs_total)} transactions so far.`;
+  return `Every block, transaction and account on the chain: ${group(s.blocks_recorded)} blocks and ${group(s.txs_total)} transactions so far.`;
 }
 
 // ── Settings ───────────────────────────────────────────────────────────
@@ -191,14 +191,14 @@ function empty(text) {
 
 function blockRow(block) {
   return h("li", { class: "xrow" },
-    h("div", { class: "lead" }, link(`block/${block.slot}`, `Block ${group(block.slot)}`), h("span", { class: "muted small" }, ago(block.seen_ms))),
+    h("div", { class: "lead" }, link(`block/${block.slot}`, `Block ${group(block.slot)}`), h("span", { class: "muted small" }, ago((block.time_ms ?? block.seen_ms)))),
     h("div", { class: "mid" }, "Proposed by ", party(block.proposer)),
     h("div", { class: "end" }, plural(block.txs, "transaction"), h("span", { class: "muted small" }, `${block.voters} of ${block.validators} voted`)));
 }
 
 function txRow(tx, state) {
   return h("li", { class: "xrow" },
-    h("div", { class: "lead" }, link(`tx/${tx.id}`, shortId(tx.id), { class: "addr" }), h("span", { class: "muted small" }, ago(tx.seen_ms))),
+    h("div", { class: "lead" }, link(`tx/${tx.id}`, shortId(tx.id), { class: "addr" }), h("span", { class: "muted small" }, ago((tx.time_ms ?? tx.seen_ms)))),
     h("div", { class: "mid" }, sentence(tx, state)),
     h("div", { class: "end" }, status(tx), h("span", { class: "muted small" }, `block ${group(tx.slot)}`)));
 }
@@ -245,7 +245,7 @@ const VIEWS = {
             block.bad_votes ? ["Votes thrown out", String(block.bad_votes)] : null,
             ["Gas used", group(block.gas)],
             ["Fees", fee(state, block.fees)],
-            ["Seen", clock(block.seen_ms)],
+            ["Time", clock((block.time_ms ?? block.seen_ms))],
           ]),
           h("p", { class: "pager" },
             block.prev_slot !== undefined ? link(`block/${block.prev_slot}`, "Older block") : null,
@@ -283,7 +283,7 @@ const VIEWS = {
           tx.first_slot !== undefined ? ["Seat from slot", group(tx.first_slot)] : null,
           tx.leaves_at !== undefined ? ["Leaves at slot", group(tx.leaves_at)] : null,
           tx.events ? ["Events", String(tx.events)] : null,
-          block ? ["Seen", clock(block.seen_ms)] : null,
+          block ? ["Time", clock((block.time_ms ?? block.seen_ms))] : null,
         ]));
     },
   },

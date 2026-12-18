@@ -461,7 +461,7 @@ fn the_explorer_finds_blocks_transactions_and_accounts() {
     }
     for (target, fragment) in [
         ("/api/explorer/search?q=zzz", "nothing matches"),
-        ("/api/explorer/search?q=99999999", "no block is recorded"),
+        ("/api/explorer/search?q=99999999", "no block at slot"),
         ("/api/explorer/block?slot=abc", "not valid"),
         ("/api/explorer/tx?id=0x12", "not valid"),
         (
@@ -728,6 +728,71 @@ fn a_node_with_a_data_directory_picks_up_where_it_left_off() {
     let (status, html) = get(&node, "/spaces/1/");
     assert_eq!(status, 200);
     assert!(html.contains("still here"), "{html}");
+    drop(node);
+    std::fs::remove_dir_all(&dir).expect("cleans up");
+}
+
+#[test]
+fn the_explorer_keeps_every_block_and_id_across_a_restart() {
+    let dir = std::env::temp_dir().join(format!("qwill-serve-history-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let data = dir.to_str().expect("a path");
+
+    let node = start(&["--data", data]);
+    post(&node, "/api/wallet?name=mina");
+    post(&node, "/api/faucet?to=mina");
+    wait_for(&node, "the faucet payment", |s| {
+        field(s, "mina", "coins") == "300000000"
+    });
+    // The faucet's payment is signed by the node itself: the id that used to
+    // change on every restart (QW-34).
+    let (_, account) = get(&node, "/api/explorer/address?address=mina");
+    let paid = first(&account, "id");
+    // The first final block (a slot can be skipped).
+    let (_, listed) = get(&node, "/api/explorer/blocks?limit=100");
+    let oldest = listed
+        .rsplit("\"slot\":")
+        .next()
+        .and_then(|rest| rest.split([',', '}']).next())
+        .expect("a block")
+        .to_string();
+    let (_, block) = get(&node, &format!("/api/explorer/block?slot={oldest}"));
+    let hash = first(&block, "hash");
+    assert!(
+        block.contains("\"time_ms\":"),
+        "blocks carry their time: {block}"
+    );
+    drop(node);
+    assert!(
+        dir.join("explorer.db").exists(),
+        "the index is a file next to the journal"
+    );
+
+    let node = start(&["--data", data]);
+    let (status, found) = get(&node, &format!("/api/explorer/tx?id={paid}"));
+    assert_eq!(
+        status, 200,
+        "the faucet payment is still found by its id: {found}"
+    );
+    let (_, again) = get(&node, &format!("/api/explorer/block?slot={oldest}"));
+    assert_eq!(
+        first(&again, "hash"),
+        hash,
+        "block {oldest} has the same id"
+    );
+    let (_, relisted) = get(&node, "/api/explorer/blocks?limit=100");
+    let slots = |list: &str| -> Vec<String> {
+        list.split("\"slot\":")
+            .skip(1)
+            .filter_map(|rest| rest.split([',', '}']).next().map(str::to_string))
+            .collect()
+    };
+    for slot in slots(&listed) {
+        assert!(
+            slots(&relisted).contains(&slot),
+            "slot {slot} is still listed"
+        );
+    }
     drop(node);
     std::fs::remove_dir_all(&dir).expect("cleans up");
 }

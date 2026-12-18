@@ -184,6 +184,13 @@ impl Node {
     /// replayed. Nothing is printed per slot; the explorer and the history
     /// fill up as if the slots had just been played, with their old times.
     pub fn replay(&mut self, inputs: &[Input]) -> Result<u64, String> {
+        self.explorer.begin_batch();
+        let replayed = self.replay_inputs(inputs);
+        self.explorer.end_batch();
+        replayed
+    }
+
+    fn replay_inputs(&mut self, inputs: &[Input]) -> Result<u64, String> {
         let mut slots = 0;
         for (line, input) in inputs.iter().enumerate() {
             let report = self.net.replay(input).map_err(|e| {

@@ -96,7 +96,7 @@ function txRow(tx) {
     tx.to ? party(tx.to) : tx.contract ? party(tx.contract) : h("span", { class: "muted" }, "—"),
     h("span", { class: "num" }, amountOf(tx)),
     h("span", { class: "num muted" }, tx.fee === "0" ? "—" : coins(tx.fee)),
-    h("span", { class: "muted", title: when(tx.seen_ms) }, ago(tx.seen_ms)),
+    h("span", { class: "muted", title: when((tx.time_ms ?? tx.seen_ms)) }, ago((tx.time_ms ?? tx.seen_ms))),
   ];
 }
 const TX_HEADERS = () => ["Transaction", "Kind", "Block", "From", "To", "Value", `Fee (${COIN.symbol})`, "Age"];
@@ -109,7 +109,7 @@ function blockRow(b) {
     h("span", { class: "num" }, `${b.voters} of ${b.validators}`),
     h("span", { class: "num muted" }, b.fees === "0" ? "—" : coins(b.fees)),
     h("span", { class: "num muted" }, group(b.epoch)),
-    h("span", { class: "muted", title: when(b.seen_ms) }, ago(b.seen_ms)),
+    h("span", { class: "muted", title: when((b.time_ms ?? b.seen_ms)) }, ago((b.time_ms ?? b.seen_ms))),
   ];
 }
 const BLOCK_HEADERS = () => ["Slot", "Proposer", "Txs", "Votes", `Fees (${COIN.symbol})`, "Epoch", "Age"];
@@ -330,7 +330,7 @@ export async function block({ slot, hash }) {
         null,
         facts([
           ["Slot", group(b.slot)],
-          ["Time", `${when(b.seen_ms)} (${ago(b.seen_ms)})`],
+          ["Time", `${when((b.time_ms ?? b.seen_ms))} (${ago((b.time_ms ?? b.seen_ms))})`],
           ["Hash", copyable(b.hash)],
           ["Parent", h("a", { class: "mono wrap", href: `/block/${b.parent}` }, b.parent)],
           ["Proposer", party(b.proposer, { full: true })],
@@ -371,7 +371,7 @@ export async function tx(id) {
     ["Status", h("span", { class: "stack" }, statusBadge(t.status), t.reason ? h("span", { class: "reason" }, t.reason) : null)],
     ["Kind", kindBadge(t.kind)],
     ["Block", h("span", {}, blockLink(t.slot), h("span", { class: "muted" }, ` · position ${t.index}`))],
-    ["Time", `${when(t.seen_ms)} (${ago(t.seen_ms)})`],
+    ["Time", `${when((t.time_ms ?? t.seen_ms))} (${ago((t.time_ms ?? t.seen_ms))})`],
     ["From", party(t.from, { full: true })],
     ["To", t.to ? party(t.to, { full: true }) : null],
     ["Amount", t.kind === "transfer" ? amountOf(t) : null],
@@ -433,7 +433,7 @@ export async function address(who) {
   parts.push(
     section(
       a.tx_count > a.txs.length ? `Latest ${a.txs.length} of ${group(a.tx_count)} transactions` : "Transactions",
-      table(TX_HEADERS(), a.txs.map(txRow), "This account has no transactions this node remembers."),
+      table(TX_HEADERS(), a.txs.map(txRow), "This account has no transactions yet."),
     ),
   );
   return { title: name || short(addr), el: h("div", {}, parts) };

@@ -117,5 +117,5 @@ export function mountStats(parent, { compact = false } = {}) {
 export function statsCaveat(state) {
   const s = state.stats;
   if (!s) return "";
-  return `Speeds are measured on this node's own clock over the last ${plural(s.window, "slot")}; the chain itself only counts slots of ${s.slot_seconds} seconds. The explorer remembers ${group(s.blocks_recorded)} blocks, since slot ${group(s.oldest_recorded_slot)}, and starts over when the node restarts.`;
+  return `Speeds are measured on this node's own clock over the last ${plural(s.window, "slot")}; the chain itself only counts slots of ${s.slot_seconds} seconds. The explorer keeps every block: ${group(s.blocks_recorded)} so far.`;
 }
