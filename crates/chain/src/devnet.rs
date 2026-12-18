@@ -167,6 +167,11 @@ pub struct Devnet {
     trusted_voters: Option<Vec<u8>>,
     /// Replaying: the clock reading the journal recorded for this slot.
     replay_now_ms: Option<u64>,
+    /// Replaying: transactions the node signed the first time, waiting to be
+    /// used in place of signing again (`Input::Signed`).
+    tape: std::collections::VecDeque<Tx>,
+    /// Replaying: a recorded transaction did not match what the node made.
+    tape_broken: bool,
     /// See `Config::secret`.
     secret: Option<[u8; 32]>,
 }
@@ -281,6 +286,8 @@ impl Devnet {
             inputs: Vec::new(),
             trusted_voters: None,
             replay_now_ms: None,
+            tape: std::collections::VecDeque::new(),
+            tape_broken: false,
             secret: config.secret,
         })
     }
@@ -327,7 +334,17 @@ impl Devnet {
                 self.rotate(name)?;
                 None
             }
+            Input::Signed(bytes) => {
+                self.tape.push_back(Tx::decode(bytes)?);
+                None
+            }
         };
+        if std::mem::take(&mut self.tape_broken) {
+            self.tape.clear();
+            return Err(Error::Malformed(
+                "journal: a transaction the node signed does not match the replay",
+            ));
+        }
         // The journal already holds these.
         self.inputs.clear();
         Ok(report)
@@ -438,7 +455,7 @@ impl Devnet {
         if self.chain.ledger.balance(faucet) < FAUCET_AMOUNT + fees::cap(&body) {
             return Err(Error::FaucetDry);
         }
-        self.submit_signed(FAUCET_NAME, body)?;
+        self.submit_own(FAUCET_NAME, body)?;
         self.taps.insert(to, slot);
         self.inputs.push(Input::Faucet(to));
         Ok(())
@@ -467,8 +484,24 @@ impl Devnet {
         Ok(sender)
     }
 
+    /// Signs `body` as one of the node's own accounts and queues it, through
+    /// the tape (see `own`): for the faucet and the demo traffic.
+    fn submit_own(&mut self, name: &str, body: Body) -> Result<Address> {
+        let (sender, tx) = self.sign_as(name, body)?;
+        let tx = self.own(tx);
+        self.mempool.push(tx);
+        Ok(sender)
+    }
+
     /// `submit_as` without the guard on the chain's own wallets.
     fn submit_signed(&mut self, name: &str, body: Body) -> Result<Address> {
+        let (sender, tx) = self.sign_as(name, body)?;
+        self.mempool.push(tx);
+        Ok(sender)
+    }
+
+    /// Checks `name` can pay for `body`, and signs it.
+    fn sign_as(&mut self, name: &str, body: Body) -> Result<(Address, Tx)> {
         if self.mempool.len() >= MAX_MEMPOOL {
             return Err(Error::MempoolFull(self.mempool.len()));
         }
@@ -489,8 +522,25 @@ impl Devnet {
         } else {
             return Err(Error::Malformed("account name"));
         };
-        self.mempool.push(Tx::Signed(signed.1));
-        Ok(signed.0)
+        Ok((signed.0, Tx::Signed(signed.1)))
+    }
+
+    /// A transaction the node just signed itself. Played live, it is journaled
+    /// as its exact bytes (`Input::Signed`). Replaying, the bytes recorded the
+    /// first time are used instead, so the id stays the same (QW-34); they
+    /// must say the same thing as `fresh` (only the signature may differ).
+    fn own(&mut self, fresh: Tx) -> Tx {
+        let Some(recorded) = self.tape.pop_front() else {
+            // (A replay clears what it records: the journal has it already.)
+            self.inputs.push(Input::Signed(fresh.encode()));
+            return fresh;
+        };
+        if same_content(&recorded, &fresh) {
+            recorded
+        } else {
+            self.tape_broken = true;
+            fresh
+        }
     }
 
     /// Queues a transaction that was signed somewhere else (a wallet on the
@@ -577,7 +627,8 @@ impl Devnet {
             self.applicants.push(applicant);
             bytes
         };
-        self.mempool.push(Tx::Announce(bytes));
+        let tx = self.own(Tx::Announce(bytes));
+        self.mempool.push(tx);
         self.inputs.push(Input::Join(name));
         Ok(first_slot)
     }
@@ -619,7 +670,8 @@ impl Devnet {
         }
         match validator.rotate_now(slot, chain)? {
             Some(Action::Announce(bytes)) => {
-                self.mempool.push(Tx::Announce(bytes));
+                let tx = self.own(Tx::Announce(bytes));
+                self.mempool.push(tx);
                 self.inputs.push(Input::Rotate(name.to_string()));
                 Ok(true)
             }
@@ -770,6 +822,7 @@ impl Devnet {
         // An application whose epoch has come and gone without being accepted is dead.
         self.applicants.retain(|a| a.key_span().0 > slot);
         let chain = self.chain.chain_id();
+        let mut announced = Vec::new();
         for validator in &mut self.validators {
             // Only a seat holder keeps its vote key fresh; one that left would
             // have its rotation refused as a new application.
@@ -779,10 +832,14 @@ impl Devnet {
             if let Ok((_, actions)) = validator.maintain(slot, chain) {
                 for action in actions {
                     match action {
-                        Action::Announce(bytes) => self.mempool.push(Tx::Announce(bytes)),
+                        Action::Announce(bytes) => announced.push(Tx::Announce(bytes)),
                     }
                 }
             }
+        }
+        for tx in announced {
+            let tx = self.own(tx);
+            self.mempool.push(tx);
         }
     }
 
@@ -918,7 +975,7 @@ impl Devnet {
         // transfer a slot. It pays the fee like any other transaction.
         if slot >= 1 {
             let amount = (1 + slot % 9) as u128 * RING_UNIT;
-            let _ = self.submit_signed(
+            let _ = self.submit_own(
                 &from,
                 Body::Transfer {
                     coin: Coin::Native,
@@ -935,4 +992,22 @@ fn clock_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Whether two transactions say the same thing (same sender, number and body,
+/// or the same announcement), whatever their signatures.
+fn same_content(a: &Tx, b: &Tx) -> bool {
+    match (a, b) {
+        (Tx::Signed(a), Tx::Signed(b)) => {
+            a.nonce == b.nonce
+                && a.body == b.body
+                && crate::address::address_of_wire(&a.wire).ok()
+                    == crate::address::address_of_wire(&b.wire).ok()
+        }
+        (Tx::Announce(a), Tx::Announce(b)) => {
+            crate::announce::content(a).is_some()
+                && crate::announce::content(a) == crate::announce::content(b)
+        }
+        _ => false,
+    }
 }

@@ -42,7 +42,14 @@ fn play(net: &mut Devnet, n: usize, ids: &mut Vec<Hash>) {
 fn fingerprint(net: &Devnet) -> String {
     let chain = net.chain();
     // The head's time too: a replay must give every block the time it had.
-    let mut out = format!("slot {} time {}\n", chain.next_slot(), chain.head_time_ms());
+    // And the head block's id: with the node's own transactions replayed as
+    // their recorded bytes, every block id comes out the same (QW-34).
+    let mut out = format!(
+        "slot {} time {} head {:?}\n",
+        chain.next_slot(),
+        chain.head_time_ms(),
+        chain.head()
+    );
     let mut who: BTreeSet<_> = net.accounts().iter().map(|(_, a)| *a).collect();
     who.extend(net.wallets().iter().map(|(_, a)| *a));
     who.extend(chain.ledger.holders(Coin::Native).iter().map(|(a, _)| *a));
@@ -143,14 +150,12 @@ fn a_replayed_journal_builds_the_same_chain() {
 
     assert_eq!(fingerprint(&again), fingerprint(&net));
     assert_eq!(
-        second.len(),
-        first.len(),
-        "the same number of transactions landed"
+        second, first,
+        "every transaction keeps its id and its place, the node's own too"
     );
     // Transactions that came from outside are in the journal as their exact
-    // bytes, so they keep their ids. (The node's own, such as the demo traffic
-    // and the faucet's payments, are signed again, and ML-DSA signing is
-    // randomized, so theirs change.)
+    // bytes (`T` lines); the node's own (demo traffic, faucet payments,
+    // announcements) as `X` lines, used in place of signing again.
     let outside: Vec<Hash> = journal
         .iter()
         .filter_map(|input| match input {
@@ -183,4 +188,29 @@ fn a_journal_that_disagrees_with_the_chain_stops_the_replay() {
     again.replay(&inputs[0]).unwrap();
     // The same wallet twice cannot have happened.
     assert!(again.replay(&inputs[0]).is_err());
+}
+
+#[test]
+fn a_journal_whose_signed_line_does_not_match_is_refused() {
+    let config = busy();
+    let mut net = Devnet::new(&config).unwrap();
+    for _ in 0..4 {
+        net.step();
+    }
+    let journal = net.take_inputs();
+    // Swap the first two transactions the node signed: same kind of thing,
+    // wrong order, so the replay must notice rather than build another chain.
+    let signed: Vec<usize> = journal
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| matches!(i, qwill_chain::Input::Signed(_)))
+        .map(|(n, _)| n)
+        .collect();
+    assert!(signed.len() >= 2, "the demo traffic signs transactions");
+    let mut tampered = journal.clone();
+    tampered.swap(signed[0], signed[1]);
+
+    let mut again = Devnet::new(&config).unwrap();
+    let refused = tampered.iter().any(|input| again.replay(input).is_err());
+    assert!(refused, "a mismatched signed line is refused");
 }

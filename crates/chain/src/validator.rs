@@ -83,6 +83,9 @@ pub struct Validator {
     next: Option<Held>,
     /// Number of the last announcement made.
     seq: u32,
+    /// Where this validator's rotated vote keys come from (see
+    /// `start_rotation_at`).
+    rotation_master: [u8; 32],
 }
 
 impl Validator {
@@ -126,7 +129,7 @@ impl Validator {
         // The first key comes from the seed, like the identity: a devnet
         // that replays its journal must rebuild the very same genesis, or the
         // transactions signed for it would not verify (QW-11). Keys made
-        // later by rotation are random.
+        // later by rotation come from the seed too (QW-34).
         let master = crate::hash::shake::<32>(
             "qwill/devnet/first-vote-key/v1",
             &[seed, &first_slot.to_le_bytes()],
@@ -150,6 +153,10 @@ impl Validator {
                 },
                 next: None,
                 seq: 1,
+                rotation_master: crate::hash::shake::<32>(
+                    "qwill/devnet/rotation-vote-keys/v1",
+                    &[seed],
+                ),
             },
             first,
         ))
@@ -210,10 +217,31 @@ impl Validator {
         self.start_rotation_at(first_slot, chain)
     }
 
+    /// The next vote key comes from the validator's seed, the announcement
+    /// number and the first slot, so a devnet replaying its journal makes the
+    /// very key it announced the first time (QW-34). This type is the
+    /// devnet's in-process validator, whose seed sits on the node anyway; a
+    /// networked validator (`qwill validator`, `qwill rotate`) makes random
+    /// keys with `VoteKey::generate`. The same number and slot only recur
+    /// after an announcement the chain refused, whose key never voted.
     fn start_rotation_at(&mut self, first_slot: u64, chain: ChainId) -> Result<Action> {
-        let (vote, public) =
-            VoteKey::generate(self.height, MemoryStore::default()).map_err(vote_error)?;
         self.seq += 1;
+        let master = crate::hash::shake::<32>(
+            "qwill/devnet/rotation-vote-key/v1",
+            &[
+                &self.rotation_master,
+                &self.seq.to_le_bytes(),
+                &first_slot.to_le_bytes(),
+            ],
+        );
+        let (vote, public) =
+            match VoteKey::from_master_seed(self.height, &master, MemoryStore::default()) {
+                Ok(made) => made,
+                Err(e) => {
+                    self.seq -= 1;
+                    return Err(vote_error(e));
+                }
+            };
         let bytes = announce::build(
             chain,
             self.scheme,

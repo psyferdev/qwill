@@ -61,6 +61,12 @@ pub enum Input {
     Faucet(Address),
     Join(String),
     Rotate(String),
+    /// A transaction the node signed itself (a faucet payment, the demo
+    /// traffic, a vote-key announcement), as its exact bytes. It comes just
+    /// before the line that made it; a replay uses these bytes instead of
+    /// signing again, because signing is randomized and the id would change
+    /// (QW-34).
+    Signed(Vec<u8>),
 }
 
 impl Input {
@@ -74,6 +80,7 @@ impl Input {
             Self::Faucet(to) => format!("F {to}"),
             Self::Join(name) => format!("J {name}"),
             Self::Rotate(name) => format!("R {name}"),
+            Self::Signed(bytes) => format!("X {}", hex(bytes)),
         }
     }
 
@@ -114,6 +121,11 @@ impl Input {
             }
             "J" => Self::Join(name()?),
             "R" => Self::Rotate(name()?),
+            "X" => {
+                let bytes = unhex(rest).ok_or_else(bad)?;
+                Tx::decode(&bytes)?;
+                Self::Signed(bytes)
+            }
             _ => return Err(bad()),
         })
     }
