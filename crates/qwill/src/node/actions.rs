@@ -310,6 +310,9 @@ fn account_info(node: &Node, request: &Request) -> Reply {
         .big("fee_base", fee_base)
         .big("fee_per_gas", fee_per_gas)
         .big("transfer_fee_cap", transfer_fee_cap)
+        // The next block's base fee per gas (`fees.rs`): sign with at least
+        // this as the max fee, or the transaction waits for it to come down.
+        .big("base_fee", chain.base_fee())
         .finish())
 }
 

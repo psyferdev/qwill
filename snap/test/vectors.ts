@@ -131,3 +131,35 @@ export const DEPLOY_CODE = Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x0
 export function writeCallVector(spaces: string): void {
   writeFileSync(new URL('call-vector.txt', FIXTURES), makeCallVector(spaces));
 }
+
+/**
+ * What `fee-vector.txt` must contain: a transfer signed with fee caps (tag 3,
+ * domain `qwill/tx/v2`), for the chain to decode and verify
+ * (crates/chain/tests/snap.rs).
+ */
+export function makeFeeVector(): string {
+  const identity = identityFromSeed(SEED);
+  const request = requestOf({
+    network: 'testnet',
+    genesis: VECTOR_GENESIS,
+    nonce: '9',
+    coin: 'native',
+    to: `0x${'cd'.repeat(20)}`,
+    amount: '1.5',
+  });
+  const fees = { maxFeePerGas: 250n, tipPerGas: 7n };
+  const { tx } = signTransfer(identity, request, { deterministic: true, fees });
+  return [
+    `address=${identity.address}`,
+    `max_fee_per_gas=${fees.maxFeePerGas}`,
+    `tip_per_gas=${fees.tipPerGas}`,
+    `amount_units=${request.amount}`,
+    `tx=${tx}`,
+    `id=${txId(tx)}`,
+    '',
+  ].join('\n');
+}
+
+export function writeFeeVector(): void {
+  writeFileSync(new URL('fee-vector.txt', FIXTURES), makeFeeVector());
+}

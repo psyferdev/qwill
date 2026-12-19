@@ -80,7 +80,7 @@ pub use devnet::{
     MIN_KEY_HEIGHT, NAMES, TESTNET_VALIDATOR_COINS,
 };
 pub use error::{Error, Result};
-pub use fees::{cap as fee_cap, due as fee_due, FEE_POOL};
+pub use fees::{cap as fee_cap, due as fee_due, fullness_ppm, next_base_fee, FEE_POOL};
 pub use genesis::{Allocation, Genesis};
 pub use hash::{shake, short, Hash};
 pub use journal::Input;
@@ -95,7 +95,7 @@ pub use seats::{epoch_age, epoch_of, is_epoch_start, next_epoch_start, Seat, Sea
 pub use settings::*;
 pub use slashing::Evidence;
 pub use snapshot::SnapshotInfo;
-pub use tx::{Body, SignedTx, Tx};
+pub use tx::{Body, FeeCaps, SignedTx, Tx};
 pub use validator::{Action, Behavior, Validator, ROTATE_WHEN_LEFT};
 pub use votekeys::{Accepted, VoteKeys};
 pub use wallet::Wallet;

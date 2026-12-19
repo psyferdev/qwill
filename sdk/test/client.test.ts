@@ -49,6 +49,9 @@ test('a wallet signs with the network, genesis and pending nonce the node gives'
       assert.equal(p[1], 'pending');
       return '0x7';
     },
+    // Base fee 12 and tip 3, in "wei" (x10^12).
+    eth_gasPrice: () => `0x${(12n * 1_000_000_000_000n).toString(16)}`,
+    eth_maxPriorityFeePerGas: () => `0x${(3n * 1_000_000_000_000n).toString(16)}`,
     eth_sendRawTransaction: (p) => {
       sent = p[0];
       return `0x${'ee'.repeat(32)}`;
@@ -68,8 +71,11 @@ test('a wallet signs with the network, genesis and pending nonce the node gives'
   const wallet = QwillWallet.fromSeed(new Uint8Array(32).fill(3), new QwillClient('http://n', fetcher));
   const { receipt } = await wallet.transfer('0x' + '22'.repeat(20), '0.25');
   assert.equal(receipt.status, 'success');
-  // Tag 0, then nonce 7 as a little-endian u64 (`Put::u64`).
-  assert.ok(sent.startsWith('0x000700000000000000'), sent.slice(0, 24));
+  // Tag 3 (priced), nonce 7, then max fee 2 x 12 + 3 = 27 and tip 3, all
+  // little-endian (`Put::u64`, `Put::u128`).
+  const le = (n: number, bytes: number) =>
+    Array.from({ length: bytes }, (_, i) => (i === 0 ? n : 0).toString(16).padStart(2, '0')).join('');
+  assert.equal(sent.slice(0, 2 + 2 + 16 + 64), `0x03${le(7, 8)}${le(27, 16)}${le(3, 16)}`);
 });
 
 const NODE = process.env.QWILL_NODE;

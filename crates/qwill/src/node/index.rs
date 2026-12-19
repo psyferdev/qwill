@@ -50,6 +50,7 @@ CREATE TABLE blocks (
     tx_count    INTEGER NOT NULL,
     gas         INTEGER NOT NULL,
     fees        INTEGER NOT NULL,
+    base_fee    INTEGER NOT NULL,
     minted      INTEGER NOT NULL,
     extra       BLOB NOT NULL
 );
@@ -176,6 +177,8 @@ pub struct BlockRec {
     pub tx_count: usize,
     pub gas: u64,
     pub fees: u128,
+    /// The base fee per gas the block charged (smallest units).
+    pub base_fee: u128,
     pub rewards: Vec<Reward>,
     pub released: Vec<(Address, u128)>,
     /// The chain's state root before this block (the block names it).
@@ -533,8 +536,9 @@ impl Index {
         self.db
             .prepare_cached(
                 "INSERT INTO blocks (slot, hash, parent, proposer, time_ms, seen_ms, validators,
-                 quorum, bad_votes, first_seq, tx_count, gas, fees, minted, extra, state_root)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                 quorum, bad_votes, first_seq, tx_count, gas, fees, minted, extra, state_root,
+                 base_fee)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             )?
             .execute(params![
                 int(slot),
@@ -553,6 +557,7 @@ impl Index {
                 coins(minted),
                 encode_extra(done),
                 &done.state_root[..],
+                coins(done.base_fee),
             ])?;
         let mut add_reward = self.db.prepare_cached(
             "INSERT OR REPLACE INTO rewards (who, slot, points, amount, fees) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1418,7 +1423,8 @@ impl Index {
 }
 
 const BLOCK_COLUMNS: &str = "SELECT slot, hash, parent, proposer, time_ms, seen_ms, validators,
-    quorum, bad_votes, first_seq, tx_count, gas, fees, minted, extra, state_root FROM blocks";
+    quorum, bad_votes, first_seq, tx_count, gas, fees, minted, extra, state_root, base_fee
+    FROM blocks";
 
 fn block_row(r: &rusqlite::Row) -> Sql<BlockRec> {
     let hash: Vec<u8> = r.get(1)?;
@@ -1441,6 +1447,7 @@ fn block_row(r: &rusqlite::Row) -> Sql<BlockRec> {
         tx_count: r.get::<_, i64>(10)? as usize,
         gas: r.get::<_, i64>(11)? as u64,
         fees: r.get::<_, i64>(12)? as u128,
+        base_fee: r.get::<_, i64>(16)? as u128,
         voters,
         absent,
         rewards,
@@ -1644,7 +1651,7 @@ pub(super) fn encode_report(tx: &TxReport) -> Vec<u8> {
         Some(sender) => out.u8(1).address(&sender),
         None => out.u8(0),
     };
-    out.u128(tx.fee);
+    out.u128(tx.fee).u128(tx.burned).u128(tx.tip);
     match &tx.kind {
         TxKind::Transfer { coin, to, amount } => {
             out.u8(0).u8(coin.id()).address(to).u128(*amount);
@@ -1789,6 +1796,7 @@ pub(super) fn decode_report(bytes: &[u8]) -> Option<TxReport> {
         _ => return None,
     };
     let fee = input.u128()?;
+    let (burned, tip) = (input.u128()?, input.u128()?);
     let kind = match input.u8()? {
         0 => TxKind::Transfer {
             coin: Coin::from_id(input.u8()?)?,
@@ -1937,6 +1945,8 @@ pub(super) fn decode_report(bytes: &[u8]) -> Option<TxReport> {
         kind,
         outcome,
         fee,
+        burned,
+        tip,
         calls,
     })
 }
@@ -1956,6 +1966,8 @@ mod tests {
             kind,
             outcome,
             fee: 12_345,
+            burned: 345,
+            tip: 7,
             calls: vec![
                 Frame {
                     depth: 0,
@@ -2066,6 +2078,8 @@ mod tests {
                     reason: "bad signature".into(),
                 },
                 fee: 0,
+                burned: 0,
+                tip: 0,
                 calls: vec![],
             },
         ]

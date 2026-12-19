@@ -230,14 +230,21 @@ async function state(): Promise<State> {
 }
 
 // ── Building and sending ────────────────────────────────────────────────
-type Account_ = { network: Network; chain: string; nonce: bigint; balance: bigint };
+type Account_ = { network: Network; chain: string; nonce: bigint; balance: bigint; baseFee: bigint };
 
 async function accountInfo(node: string, address: string): Promise<Account_> {
   const info = await nodeGet(node, `/api/account?address=${address}`);
   if (typeof info.chain !== 'string' || !/^[0-9a-f]{64}$/.test(info.chain)) {
     throw new Error('the node did not say which chain it is (update the node)');
   }
-  return { network: info.network, chain: info.chain, nonce: BigInt(info.nonce), balance: BigInt(info.balance) };
+  return {
+    network: info.network,
+    chain: info.chain,
+    nonce: BigInt(info.nonce),
+    balance: BigInt(info.balance),
+    // Older nodes have no fee market: the floor price.
+    baseFee: BigInt(info.base_fee ?? 10),
+  };
 }
 
 /** `coin` in a request: left out, or "native" (the chain's one coin today). */
@@ -379,11 +386,16 @@ async function prepare(params: any, from: string): Promise<Prepared> {
   }
 }
 
-/** Signs `body` as `from` with its next number and hands it to the node. */
+/**
+ * Signs `body` as `from` with its next number and hands it to the node. The
+ * max fee is the base fee now, so the most it can cost is the fee cap the
+ * person approved; if blocks fill up first it waits until the fee is back.
+ */
 async function signAndSend(from: string, body: Uint8Array): Promise<string> {
   const { node } = await settings();
   const info = await accountInfo(node, from);
-  const signed = signBody(await identity(from), info.network, info.chain, info.nonce, body);
+  const fees = { maxFeePerGas: info.baseFee, tipPerGas: 0n };
+  const signed = signBody(await identity(from), info.network, info.chain, info.nonce, body, { fees });
   await nodePost(node, '/api/submit', signed.tx);
   return txId(signed.tx);
 }

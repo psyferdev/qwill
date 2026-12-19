@@ -44,6 +44,7 @@ use crate::report::{Finalized, Released, Reward, TxKind, TxOutcome, TxReport};
 use crate::rewards::Utility;
 use crate::runtime::{status_error, Applied, Runtime, Upgrades, World};
 use crate::seats::Seats;
+use crate::settings::{BASE_FEE_CEILING, BASE_FEE_FLOOR};
 use crate::settings::{
     BLOCK_GAS_LIMIT, JOIN_SLACK, MAINNET_SUPPLY, MAX_CLOCK_DRIFT_MS, MAX_SEATS,
     MAX_SERVED_FOR_POINTS, MAX_TXS_PER_BLOCK, MIN_SEATS, POINTS_PER_TX, POINTS_PROPOSE,
@@ -142,6 +143,8 @@ pub struct Chain {
     upgrades: Upgrades,
     /// The state root as the last slot left it (see `state_root`).
     state_root: Hash,
+    /// The base fee per gas for the next block (`fees.rs`).
+    base_fee: u128,
     /// The last final slot, until the next block pays it.
     pending: Option<Pending>,
     /// The votes that made the head final (the ones counted, in voter
@@ -254,6 +257,7 @@ impl Chain {
             state_root: Hash::default(),
             pending: None,
             head_votes: Vec::new(),
+            base_fee: BASE_FEE_FLOOR,
         };
         chain.state_root = chain.compute_state_root();
         Ok(chain)
@@ -271,6 +275,7 @@ impl Chain {
             .u64(self.head_time_ms)
             .raw(&self.state_root)
             .raw(&Pending::encode(self.pending.as_ref()))
+            .u128(self.base_fee)
             .u32(self.head_votes.len() as u32);
         for vote in &self.head_votes {
             put = put.bytes(&vote.encode());
@@ -305,6 +310,10 @@ impl Chain {
         let mut reader = Reader::new(bytes);
         let info = SnapshotInfo::read(&mut reader)?;
         let pending = Pending::read(&mut reader)?;
+        let base_fee = reader.u128("base fee")?;
+        if !(BASE_FEE_FLOOR..=BASE_FEE_CEILING).contains(&base_fee) {
+            return Err(Error::BadSnapshot("a base fee out of bounds".into()));
+        }
         let mut head_votes = Vec::new();
         for _ in 0..reader.u32("number of head votes")? {
             head_votes.push(Vote::decode(&reader.bytes("head vote")?)?);
@@ -355,6 +364,7 @@ impl Chain {
             state_root: Hash::default(),
             pending,
             head_votes,
+            base_fee,
         };
         chain.state_root = chain.compute_state_root();
         if chain.state_root != info.state_root {
@@ -394,6 +404,7 @@ impl Chain {
     /// not with storage.
     fn state_sections(&self) -> Vec<(&'static str, Leaves)> {
         let chain = vec![
+            (b"base_fee".to_vec(), self.base_fee.to_be_bytes().to_vec()),
             (b"genesis".to_vec(), self.genesis.to_vec()),
             (b"head".to_vec(), self.head.to_vec()),
             (
@@ -565,8 +576,15 @@ impl Chain {
         &self.upgrades
     }
 
-    /// The most `body` can cost under the runtime in force.
+    /// The most `body` can cost under the runtime in force, paying the
+    /// current base fee (and no tip).
     pub fn fee_cap(&self, body: &Body) -> Result<u128> {
+        self.fee_cap_at(body, self.base_fee)
+    }
+
+    /// The most `body` can cost at `max_fee` per gas: what a sender must
+    /// hold to send it with that maximum.
+    pub fn fee_cap_at(&self, body: &Body, max_fee: u128) -> Result<u128> {
         // Governance is priced by the node, not the runtime (QW-03).
         if matches!(
             body,
@@ -575,7 +593,22 @@ impl Chain {
             return Ok(fees::cap(body));
         }
         self.runtime
-            .fee_cap(&self.ledger, self.params.network, &body.encode())
+            .fee_cap(&self.ledger, self.params.network, &body.encode(), max_fee)
+    }
+
+    /// The base fee per gas the next block charges (`fees.rs`).
+    pub fn base_fee(&self) -> u128 {
+        self.base_fee
+    }
+
+    /// The prices `tx` runs at in the next block.
+    fn price_of(&self, tx: &SignedTx) -> qwill_runtime_api::Price {
+        let caps = tx.caps();
+        qwill_runtime_api::Price {
+            base_fee: self.base_fee,
+            max_fee: caps.max_fee_per_gas,
+            tip: caps.tip_per_gas,
+        }
     }
 
     /// The runtime's numbers at `slot` with `seats` seats: fees and reward.
@@ -607,7 +640,7 @@ impl Chain {
                 // cannot actually afford several is refused again when the
                 // block runs (`apply_signed`), which costs the block a slot
                 // in its list but never breaks a rule.
-                self.precheck(slot, sender, &signed.body)?;
+                self.precheck(slot, sender, signed)?;
                 nonces.insert(sender, expected + 1);
                 Ok(())
             }
@@ -653,7 +686,8 @@ impl Chain {
     /// node's own rules first, then the fee. Used by block admission and by
     /// the node's mempool, so a transaction that would be refused never takes
     /// a block slot or a journal line.
-    pub fn precheck(&self, slot: u64, sender: Address, body: &Body) -> Result<()> {
+    pub fn precheck(&self, slot: u64, sender: Address, tx: &SignedTx) -> Result<()> {
+        let body = &tx.body;
         match body {
             // Free, so only a seat that can actually leave may send one
             // (QW-07).
@@ -676,8 +710,13 @@ impl Chain {
             }
             _ => {}
         }
-        self.runtime
-            .check(&self.ledger, self.params.network, sender, &body.encode())
+        self.runtime.check(
+            &self.ledger,
+            self.params.network,
+            sender,
+            self.price_of(tx),
+            &body.encode(),
+        )
     }
 
     /// The node's rules that don't depend on the fee, checked when a block
@@ -706,6 +745,8 @@ impl Chain {
             kind: kind.clone(),
             outcome,
             fee,
+            burned: 0,
+            tip: 0,
             calls: Vec::new(),
         };
         let refuse = |error: Error| {
@@ -716,7 +757,7 @@ impl Chain {
                 0,
             )
         };
-        if let Err(error) = self.precheck(slot, sender, &tx.body) {
+        if let Err(error) = self.precheck(slot, sender, tx) {
             return refuse(error);
         }
         let expected = self.ledger.nonce(sender);
@@ -1155,6 +1196,9 @@ impl Chain {
             .collect();
         let gas_used = txs.iter().map(|tx| gas_of(&tx.outcome)).sum();
         let fees: u128 = txs.iter().map(|tx| tx.fee).sum();
+        // The base fee this block charged, and the next one's (`fees.rs`).
+        let base_fee = self.base_fee;
+        self.base_fee = fees::next_base_fee(base_fee, fees::fullness_ppm(gas_used, txs.len()));
         // Points for serving transactions count only others' transactions
         // that paid a fee, and stop at `MAX_SERVED_FOR_POINTS`: a proposer
         // padding its own block used to take most of the slot's reward
@@ -1196,6 +1240,7 @@ impl Chain {
             txs,
             gas_used,
             fees,
+            base_fee,
             rewards,
             paid_slot,
             paid_voters: paid_voters.into_iter().collect(),
@@ -1235,7 +1280,7 @@ impl Chain {
         let mut report = match tx {
             Tx::Announce(bytes) => self.apply_announce(slot, bytes),
             Tx::Evidence(evidence) => self.apply_evidence(slot, proposer, evidence),
-            Tx::Signed(signed) => self.apply_signed(slot, signed),
+            Tx::Signed(signed) => self.apply_signed(slot, proposer, signed),
         };
         report.id = tx.id();
         report
@@ -1256,6 +1301,8 @@ impl Chain {
             },
             outcome,
             fee: 0,
+            burned: 0,
+            tip: 0,
             calls: Vec::new(),
         }
     }
@@ -1322,6 +1369,8 @@ impl Chain {
             kind: TxKind::Announce,
             outcome,
             fee: 0,
+            burned: 0,
+            tip: 0,
             calls: Vec::new(),
         }
     }
@@ -1354,7 +1403,7 @@ impl Chain {
         Ok((done, applying))
     }
 
-    fn apply_signed(&mut self, slot: u64, tx: &SignedTx) -> TxReport {
+    fn apply_signed(&mut self, slot: u64, proposer: Address, tx: &SignedTx) -> TxReport {
         let kind = match &tx.body {
             Body::Transfer { coin, to, amount } => TxKind::Transfer {
                 coin: *coin,
@@ -1394,6 +1443,8 @@ impl Chain {
                 reason: error.to_string(),
             },
             fee: 0,
+            burned: 0,
+            tip: 0,
             calls: Vec::new(),
         };
 
@@ -1419,9 +1470,14 @@ impl Chain {
         let body = tx.body.encode();
         // Frames left by an earlier dry run are not this transaction's.
         self.contracts.take_last_calls();
-        let applied = self
-            .runtime
-            .apply(world!(self, slot, Some(sender)), tx.nonce, &body);
+        let price = self.price_of(tx);
+        let applied = self.runtime.apply(
+            world!(self, slot, Some(sender)),
+            tx.nonce,
+            proposer,
+            price,
+            &body,
+        );
         let calls = self.contracts.take_last_calls();
         let (applied, effect) = match applied {
             Applied::Ran { applied, effect } => (applied, effect),
@@ -1440,7 +1496,7 @@ impl Chain {
                 // The reservation stands: what the runtime in force charges
                 // at most, not the genesis price list (QW-27).
                 let fee = self
-                    .fee_cap(&tx.body)
+                    .fee_cap_at(&tx.body, price.max_fee)
                     .unwrap_or_else(|_| fees::cap(&tx.body));
                 return TxReport {
                     id: Hash::default(),
@@ -1448,6 +1504,8 @@ impl Chain {
                     kind,
                     outcome,
                     fee,
+                    burned: 0,
+                    tip: 0,
                     calls,
                 };
             }
@@ -1475,6 +1533,8 @@ impl Chain {
             kind,
             outcome,
             fee: applied.fee,
+            burned: applied.burned,
+            tip: applied.tipped,
             calls,
         }
     }

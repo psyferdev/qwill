@@ -164,3 +164,26 @@ test('QW-05: amounts that do not fit are refused, never wrapped', async () => {
   assert.ok(body((1n << 128n) - 1n).length > 0);
   assert.ok(body(1n).length > 0);
 });
+
+test('the committed fee vector is what this code makes (UPDATE_VECTORS=1 rewrites it)', async () => {
+  const { makeFeeVector, writeFeeVector } = await import('./vectors.ts');
+  if (process.env.UPDATE_VECTORS === '1') {
+    writeFeeVector();
+  }
+  const committed = readFileSync(new URL('fee-vector.txt', FIXTURES), 'utf8');
+  assert.equal(committed, makeFeeVector());
+});
+
+test('fee caps are checked before signing', async () => {
+  const { signBody, identityFromSeed } = await import('../src/qwill.ts');
+  const identity = identityFromSeed(new Uint8Array(32));
+  const body = Uint8Array.of(9);
+  assert.throws(
+    () => signBody(identity, 'testnet', 'c0'.repeat(32), 0n, body, { fees: { maxFeePerGas: 5n, tipPerGas: 6n } }),
+    /tip cannot be above/u,
+  );
+  assert.throws(
+    () => signBody(identity, 'testnet', 'c0'.repeat(32), 0n, body, { fees: { maxFeePerGas: -1n, tipPerGas: 0n } }),
+    /fit in 128 bits/u,
+  );
+});

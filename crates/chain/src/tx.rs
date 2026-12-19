@@ -41,7 +41,7 @@ use crate::error::{Error, Result};
 use crate::hash::{shake, Hash};
 use crate::ledger::Coin;
 use crate::network::ChainId;
-use crate::settings::{TX_DOMAIN, TX_ID_DOMAIN};
+use crate::settings::{TX_DOMAIN, TX_DOMAIN_V2, TX_ID_DOMAIN};
 use qwill_contracts::{Address, Amount};
 use qwill_crypto::{wire, Scheme, Signer};
 
@@ -205,17 +205,40 @@ impl Body {
     }
 }
 
+/// What a transaction offers to pay per gas (`fees.rs`): at most
+/// `max_fee_per_gas` in all, of which up to `tip_per_gas` above the base fee
+/// goes to the proposer. Both are in smallest units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FeeCaps {
+    pub max_fee_per_gas: u128,
+    pub tip_per_gas: u128,
+}
+
+impl FeeCaps {
+    /// What a transaction signed without prices offers: the floor price
+    /// (`BASE_FEE_FLOOR`) and no tip. It pays what it always did while the
+    /// chain is quiet, and waits while the base fee is above the floor.
+    pub const LEGACY: Self = Self {
+        max_fee_per_gas: crate::settings::BASE_FEE_FLOOR,
+        tip_per_gas: 0,
+    };
+}
+
 /// A transaction signed by an account's identity key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedTx {
     pub nonce: u64,
+    /// The prices it offers; `None` for a transaction signed without them
+    /// (`FeeCaps::LEGACY`). They are signed (`"qwill/tx/v2"`), so nobody can
+    /// raise them.
+    pub fees: Option<FeeCaps>,
     pub body: Body,
     /// `[scheme id][public key][signature]`.
     pub wire: Vec<u8>,
 }
 
 impl SignedTx {
-    /// Signs `body` with `identity`.
+    /// Signs `body` with `identity`, without prices (`FeeCaps::LEGACY`).
     pub fn sign(
         chain: ChainId,
         scheme: &dyn Scheme,
@@ -223,35 +246,71 @@ impl SignedTx {
         nonce: u64,
         body: Body,
     ) -> Result<Self> {
-        let signature = identity.sign(&signed_bytes(chain, nonce, &body))?;
+        Self::sign_with(chain, scheme, identity, nonce, None, body)
+    }
+
+    /// Signs `body` with `identity`, offering `fees` (or none).
+    pub fn sign_with(
+        chain: ChainId,
+        scheme: &dyn Scheme,
+        identity: &mut dyn Signer,
+        nonce: u64,
+        fees: Option<FeeCaps>,
+        body: Body,
+    ) -> Result<Self> {
+        let signature = identity.sign(&signed_bytes(chain, nonce, fees, &body))?;
         Ok(Self {
             nonce,
+            fees,
             body,
             wire: wire::encode(scheme, &identity.public_key(), &signature),
         })
     }
 
+    /// The prices it offers (`FeeCaps::LEGACY` when it names none).
+    pub fn caps(&self) -> FeeCaps {
+        self.fees.unwrap_or(FeeCaps::LEGACY)
+    }
+
     /// Checks the signature, for `chain`, and returns who sent it. A
     /// transaction signed for another network or chain fails here.
     pub fn sender(&self, chain: ChainId) -> Result<Address> {
-        let scheme = wire::verify(&signed_bytes(chain, self.nonce, &self.body), &self.wire)?;
+        let scheme = wire::verify(
+            &signed_bytes(chain, self.nonce, self.fees, &self.body),
+            &self.wire,
+        )?;
         if !scheme.quantum_safe() {
             return Err(Error::WeakScheme(scheme.name()));
         }
         address_of_wire(&self.wire)
     }
 
+    /// Without the tag: nonce, the prices if any, body, signature.
     fn encode(&self) -> Vec<u8> {
-        Put::new()
-            .u64(self.nonce)
-            .raw(&self.body.encode())
-            .bytes(&self.wire)
-            .finish()
+        let mut put = Put::new().u64(self.nonce);
+        if let Some(fees) = self.fees {
+            put = put.u128(fees.max_fee_per_gas).u128(fees.tip_per_gas);
+        }
+        put.raw(&self.body.encode()).bytes(&self.wire).finish()
     }
 
-    fn decode(reader: &mut Reader) -> Result<Self> {
+    fn decode(reader: &mut Reader, priced: bool) -> Result<Self> {
+        let nonce = reader.u64("transaction number")?;
+        let fees = if priced {
+            let caps = FeeCaps {
+                max_fee_per_gas: reader.u128("max fee per gas")?,
+                tip_per_gas: reader.u128("tip per gas")?,
+            };
+            if caps.tip_per_gas > caps.max_fee_per_gas {
+                return Err(Error::Malformed("a tip above the max fee"));
+            }
+            Some(caps)
+        } else {
+            None
+        };
         Ok(Self {
-            nonce: reader.u64("transaction number")?,
+            nonce,
+            fees,
             body: Body::decode(reader)?,
             wire: reader.bytes("signature")?,
         })
@@ -272,7 +331,9 @@ pub enum Tx {
 impl Tx {
     pub fn encode(&self) -> Vec<u8> {
         match self {
-            Self::Signed(tx) => Put::new().byte(0).raw(&tx.encode()),
+            Self::Signed(tx) => Put::new()
+                .byte(if tx.fees.is_some() { 3 } else { 0 })
+                .raw(&tx.encode()),
             Self::Announce(bytes) => Put::new().byte(1).bytes(bytes),
             Self::Evidence(evidence) => evidence.write(Put::new().byte(2)),
         }
@@ -292,7 +353,8 @@ impl Tx {
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let mut reader = Reader::new(bytes);
         let tx = match reader.byte("transaction tag")? {
-            0 => Self::Signed(SignedTx::decode(&mut reader)?),
+            0 => Self::Signed(SignedTx::decode(&mut reader, false)?),
+            3 => Self::Signed(SignedTx::decode(&mut reader, true)?),
             1 => Self::Announce(reader.bytes("announcement")?),
             2 => Self::Evidence(crate::slashing::Evidence::read(&mut reader)?),
             _ => return Err(Error::Malformed("transaction tag")),
@@ -302,12 +364,26 @@ impl Tx {
     }
 }
 
-fn signed_bytes(chain: ChainId, nonce: u64, body: &Body) -> Vec<u8> {
-    [
-        TX_DOMAIN,
-        &chain.to_bytes(),
-        &nonce.to_le_bytes(),
-        &body.encode(),
-    ]
-    .concat()
+/// What is signed: `"qwill/tx/v1" || chain || nonce || body`, or with prices
+/// `"qwill/tx/v2" || chain || nonce || max fee || tip || body`. The two
+/// domains differ, so a signature for one form never checks as the other.
+fn signed_bytes(chain: ChainId, nonce: u64, fees: Option<FeeCaps>, body: &Body) -> Vec<u8> {
+    match fees {
+        None => [
+            TX_DOMAIN,
+            &chain.to_bytes(),
+            &nonce.to_le_bytes(),
+            &body.encode(),
+        ]
+        .concat(),
+        Some(fees) => [
+            TX_DOMAIN_V2,
+            &chain.to_bytes(),
+            &nonce.to_le_bytes(),
+            &fees.max_fee_per_gas.to_le_bytes(),
+            &fees.tip_per_gas.to_le_bytes(),
+            &body.encode(),
+        ]
+        .concat(),
+    }
 }

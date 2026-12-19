@@ -45,7 +45,7 @@ export async function charts(q) {
     chart({ title: "Token transfers", points: pts, value: count("token_transfers"), format: whole, label }),
     chart({ title: "New tokens", points: pts, value: count("new_tokens"), format: whole, label }),
     chart({ title: "Fees paid", points: pts, value: (p) => qwl(p.fees), format: amount, label }),
-    chart({ title: `${COIN.symbol} supply`, points: pts, value: (p) => qwl(p.supply), format: amount, kind: "line", headline: "latest", label, note: `New ${COIN.symbol} is minted every block as validator rewards; fees are shared, never burned.` }),
+    chart({ title: `${COIN.symbol} supply`, points: pts, value: (p) => qwl(p.supply), format: amount, kind: "line", headline: "latest", label, note: `New ${COIN.symbol} is minted every block as validator rewards; the base fee above the floor is burned.` }),
     chart({ title: "Block fill", points: pts, value: (p) => Number(p.fill_permille) / 10, format: pct, kind: "line", headline: "latest", label, floor: 10, note: "Transactions per block, as a share of the most a block holds." }),
     chart({ title: "Finalized slots", points: pts, value: (p) => (p.blocks + p.skipped ? Number(p.finality_permille) / 10 : 0), format: pct, kind: "line", headline: "latest", label, floor: 100, note: "Share of slots that became a block." }),
   );
@@ -93,7 +93,7 @@ export async function fees() {
       {},
       head(
         "Fee tracker",
-        h("p", { class: "muted" }, "Qwill's fees are a fixed price, not an auction: sending now costs what it costs in a busy hour."),
+        h("p", { class: "muted" }, "Fees follow demand, as on Ethereum: each block has a base fee that rises when blocks are more than half full and falls when they are less. A tip on top goes to the block's proposer."),
       ),
       section(
         "Right now",
@@ -101,7 +101,8 @@ export async function fees() {
           ["Blocks", h("span", { class: "stack" }, fillMeter(f.recent_fill_permille, "Block fill"), h("span", { class: "muted" }, ` full, over the last ${plural(f.recent_slots, "slot")}`))],
           ["Gas", h("span", { class: "stack" }, fillMeter(f.recent_gas_fill_permille, "Gas fill"), h("span", { class: "muted" }, " of the block gas limit"))],
           ["Waiting", h("span", {}, h("a", { href: "/pending" }, plural(f.pending, "transaction")), h("span", { class: "muted" }, ` (room for ${group(f.pending_max)})`))],
-          ["Outlook", busy ? "Busy: a transaction may wait a slot or two for room in a block." : "Quiet: a transaction lands in the next block."],
+          ["Base fee", s.base_fee === undefined ? null : h("span", {}, `${money(s.base_fee)} per gas`, h("span", { class: "muted" }, BigInt(s.base_fee) > BigInt(s.base_fee_floor) ? ` (the floor is ${money(s.base_fee_floor)}; the part above it is burned)` : " (the floor: nothing is burned)"))],
+          ["Outlook", busy ? "Busy: the base fee is rising, and a transaction may wait a slot or two for room in a block." : "Quiet: a transaction lands in the next block at the floor price."],
         ]),
       ),
       section(
@@ -113,7 +114,7 @@ export async function fees() {
         h(
           "p",
           { class: "muted" },
-          `A fee is ${money(s.base)}, plus ${money(s.per_gas)} for each unit of gas a call uses, plus ${money(s.per_deploy_byte)} for each byte of code a deploy leaves on the chain. `,
+          `At the floor price a fee is ${money(s.base)}, plus ${money(s.per_gas)} for each unit of gas a call uses, plus ${money(s.per_deploy_byte)} for each byte of code a deploy leaves on the chain; the base fee scales all of it, and the examples above are at today's. `,
           `Your wallet reserves the most a transaction could use (its gas limit) and gets back what it didn't. A block holds ${group(s.max_txs_per_block)} transactions and ${group(s.block_gas_limit)} gas.`,
         ),
       ),

@@ -502,7 +502,9 @@ impl Node {
             .num("seen_ms", rec.seen_ms)
             .str("kind", kind_name(&report.kind))
             .str("status", status(&report.outcome))
-            .big("fee", report.fee);
+            .big("fee", report.fee)
+            .big("burned", report.burned)
+            .big("tip", report.tip);
         out = match report.sender {
             Some(sender) => out.raw("from", &self.party(sender)),
             None => out.raw("from", "null"),
@@ -812,6 +814,7 @@ impl Node {
             .num("txs", rec.tx_count as u64)
             .num("gas", rec.gas)
             .big("fees", rec.fees)
+            .big("base_fee", rec.base_fee)
             .num("voters", rec.voters.len() as u64)
             .num("validators", rec.validators as u64)
             .num("quorum", rec.quorum as u64)
@@ -1771,7 +1774,9 @@ impl Node {
                     .num("max_tx_gas", MAX_TX_GAS)
                     .num("block_gas_limit", BLOCK_GAS_LIMIT)
                     .num("max_txs_per_block", MAX_TXS_PER_BLOCK as u64)
-                    .flag("market", false)
+                    .flag("market", true)
+                    .big("base_fee", self.net.chain().base_fee())
+                    .big("base_fee_floor", qwill_chain::BASE_FEE_FLOOR)
                     .finish(),
             )
             .raw("examples", &self.fee_examples())
@@ -1789,9 +1794,12 @@ impl Node {
     /// made by a dry run of the factory, token transfers from what recent ones
     /// paid. A transfer's fee is fixed; a deploy's depends on its code.
     fn fee_examples(&self) -> String {
+        // The price list is at the floor; the base fee scales all of it.
+        let base_fee = self.net.chain().base_fee();
+        let at_price = |at_floor: u128| at_floor * base_fee / qwill_chain::BASE_FEE_FLOOR;
         let mut out = vec![Obj::new()
             .str("what", "A transfer")
-            .big("fee", FEE_BASE)
+            .big("fee", at_price(FEE_BASE))
             .str("how", "fixed")
             .finish()];
         // The transactions behind the latest token transfers (a transfer
@@ -1840,7 +1848,10 @@ impl Node {
                 out.push(
                     Obj::new()
                         .str("what", "Making a token")
-                        .big("fee", FEE_BASE + FEE_PER_GAS * u128::from(ran.gas_used))
+                        .big(
+                            "fee",
+                            at_price(FEE_BASE + FEE_PER_GAS * u128::from(ran.gas_used)),
+                        )
                         .str("how", &format!("measured now: {} gas", ran.gas_used))
                         .finish(),
                 );
@@ -1849,7 +1860,7 @@ impl Node {
         out.push(
             Obj::new()
                 .str("what", "Deploying a 16 KB contract")
-                .big("fee", FEE_BASE + FEE_PER_DEPLOY_BYTE * 16_384)
+                .big("fee", at_price(FEE_BASE + FEE_PER_DEPLOY_BYTE * 16_384))
                 .str("how", "plus the gas its setup uses")
                 .finish(),
         );

@@ -598,15 +598,31 @@ impl Devnet {
         let sender = self
             .address_of(name)
             .ok_or(Error::Malformed("account name"))?;
-        let need = fees::cap(&body);
+        // While the chain is quiet, the floor price and no tip (the form
+        // every wallet can sign); when it is busy, up to twice the base fee,
+        // so the transaction survives the fee rising for a few blocks.
+        let base_fee = self.chain.base_fee();
+        let caps = (base_fee > crate::settings::BASE_FEE_FLOOR).then_some(crate::tx::FeeCaps {
+            max_fee_per_gas: base_fee * 2,
+            tip_per_gas: 0,
+        });
+        let max_fee = caps.map_or(base_fee, |c| c.max_fee_per_gas);
+        let need = if matches!(
+            body,
+            Body::ProposeRuntime { .. } | Body::ApproveRuntime { .. }
+        ) {
+            fees::cap(&body)
+        } else {
+            self.chain.fee_cap_at(&body, max_fee)?
+        };
         let have = self.chain.ledger.balance_of(Coin::Native, sender);
         if have < need {
             return Err(Error::CannotPayFee { have, need });
         }
         let signed = if let Some(v) = self.validators.iter_mut().find(|v| v.name == name) {
-            (v.address, v.sign_tx(chain, nonce, body)?)
+            (v.address, v.sign_tx_with(chain, nonce, caps, body)?)
         } else if let Some(w) = self.wallets.iter_mut().find(|w| w.name == name) {
-            (w.address, w.sign_tx(chain, nonce, body)?)
+            (w.address, w.sign_tx_with(chain, nonce, caps, body)?)
         } else {
             return Err(Error::Malformed("account name"));
         };
@@ -669,7 +685,7 @@ impl Devnet {
         // leave, governance needs a live validator, everything else must be
         // able to pay. A refused transaction is never journaled.
         self.chain
-            .precheck(self.chain.next_slot(), sender, &signed.body)?;
+            .precheck(self.chain.next_slot(), sender, &signed)?;
         let tx = Tx::Signed(signed);
         self.inputs.push(Input::Tx(tx.encode()));
         self.mempool.push(tx);
@@ -1018,8 +1034,25 @@ impl Devnet {
                 }
             }
         }
+        // Higher tips first (a proposer's own interest, as on Ethereum);
+        // the sort is stable, so equal tips keep their order, and one
+        // sender's transactions (which share a tip in practice) stay in
+        // number order.
+        let mut rest = rest;
+        rest.sort_by_key(|tx| match tx {
+            Tx::Signed(signed) => std::cmp::Reverse(signed.caps().tip_per_gas),
+            _ => std::cmp::Reverse(0),
+        });
+        let base_fee = self.chain.base_fee();
         for tx in rest {
             let asks = tx_gas(&tx);
+            // Priced below the base fee: it waits for the fee to come down.
+            if let Tx::Signed(signed) = &tx {
+                if signed.caps().max_fee_per_gas < base_fee {
+                    later.push(tx);
+                    continue;
+                }
+            }
             full = full
                 || txs.len() >= block_capacity()
                 || gas + asks > crate::settings::BLOCK_GAS_LIMIT;

@@ -37,10 +37,20 @@
 //!   secp256k1. Transactions carry no `v`/`r`/`s`; those fields are `0x0`.
 //! - Only `Log` events (topics and data, as Ethereum's) appear in logs and
 //!   receipts; built-in contracts' named events are in the explorer API.
+//! - **Fees work like EIP-1559** (`qwill_chain::fees`): each block has a
+//!   `baseFeePerGas`, `eth_gasPrice` is the next block's base fee, and
+//!   `eth_feeHistory` gives real base fees and tips. A transaction's `gas`
+//!   and its receipt's `gasUsed` are the *units* it paid for (the fixed part
+//!   of its fee counted in gas, plus execution gas, plus stored code), so
+//!   `gasUsed × effectiveGasPrice` is exactly the fee, as wallets expect.
+//!   A block's `gasUsed` is execution gas only: what fills the block.
+//!   The index keeps what was paid, not the signed caps, so a transaction
+//!   shows its effective tip as `maxPriorityFeePerGas` and its effective
+//!   price as `maxFeePerGas`.
 
 use super::index::Index;
 use super::state::Node;
-use qwill_chain::{Network, Tx, TxKind, TxOutcome, TxReport, BLOCK_GAS_LIMIT, FEE_PER_GAS};
+use qwill_chain::{fullness_ppm, Network, Tx, TxKind, TxOutcome, TxReport, BLOCK_GAS_LIMIT};
 use qwill_contracts::{Address, Event};
 use serde_json::{json, Value};
 
@@ -118,9 +128,13 @@ fn dispatch(
         "eth_blockNumber" => Ok(json!(quantity(
             latest(&node.explorer.index).unwrap_or(0).into()
         ))),
-        "eth_gasPrice" | "eth_maxPriorityFeePerGas" => {
-            Ok(json!(quantity(FEE_PER_GAS * WEI_PER_UNIT)))
-        }
+        // The next block's base fee: a legacy-style price that gets in now.
+        "eth_gasPrice" => Ok(json!(quantity(node.net.chain().base_fee() * WEI_PER_UNIT))),
+        // A tip only matters when blocks are full: suggest what recent blocks
+        // were paid (the median tip of the last 20 blocks' transactions).
+        "eth_maxPriorityFeePerGas" => Ok(json!(quantity(
+            suggested_tip(&node.explorer.index) * WEI_PER_UNIT
+        ))),
         "eth_feeHistory" => fee_history(node, p),
         "eth_getBlockByNumber" => {
             let slot = block_slot(&node.explorer.index, p.first())?;
@@ -358,7 +372,7 @@ fn block_json(node: &Node, b: &super::index::BlockRec, full: bool) -> Value {
         "logsBloom": data(&[0; 256]),
         "gasUsed": quantity(b.gas.into()),
         "gasLimit": quantity(BLOCK_GAS_LIMIT.into()),
-        "baseFeePerGas": quantity(FEE_PER_GAS * WEI_PER_UNIT),
+        "baseFeePerGas": quantity(b.base_fee * WEI_PER_UNIT),
         "difficulty": "0x0",
         "totalDifficulty": "0x0",
         "nonce": "0x0000000000000000",
@@ -400,23 +414,60 @@ fn shape(report: &TxReport) -> (Option<Address>, u128, Vec<u8>) {
     }
 }
 
-fn gas_of(report: &TxReport) -> u64 {
-    match &report.outcome {
-        TxOutcome::Ok { gas_used, .. }
-        | TxOutcome::Deployed { gas_used, .. }
-        | TxOutcome::Failed { gas_used, .. } => *gas_used,
-        _ => 0,
+/// What a transaction paid per unit, and for how many units: its fee is
+/// `units × (base_fee + tip)`, of which `units × tip` is the tip (`fees.rs`).
+/// Free transactions (`Leave`, evidence) paid for none.
+fn paid(report: &TxReport, base_fee: u128) -> (u128, u128, u128) {
+    let base_fee = base_fee.max(1);
+    let units = report.fee.saturating_sub(report.tip) / base_fee;
+    if units == 0 {
+        return (0, base_fee, 0);
     }
+    let tip = report.tip / units;
+    (units, base_fee + tip, tip)
 }
 
-fn price_of(report: &TxReport) -> u128 {
-    let gas = u128::from(gas_of(report).max(1));
-    report.fee * WEI_PER_UNIT / gas
+fn base_fee_at(index: &Index, slot: u64) -> u128 {
+    index
+        .block_at(slot)
+        .map_or(qwill_chain::BASE_FEE_FLOOR, |b| b.base_fee)
+}
+
+/// The tips per gas of a block's transactions, lowest first.
+fn tips_of(index: &Index, b: &super::index::BlockRec) -> Vec<u128> {
+    let mut tips: Vec<u128> = index
+        .txs_of(b)
+        .iter()
+        .filter_map(|t| match paid(&t.report, b.base_fee) {
+            (0, _, _) => None,
+            (_, _, tip) => Some(tip),
+        })
+        .collect();
+    tips.sort_unstable();
+    tips
+}
+
+fn suggested_tip(index: &Index) -> u128 {
+    let Some(newest) = latest(index) else {
+        return 0;
+    };
+    let mut tips = Vec::new();
+    let mut slot = Some(newest);
+    for _ in 0..20 {
+        let Some(s) = slot else { break };
+        if let Some(b) = index.block_at(s) {
+            tips.extend(tips_of(index, &b));
+        }
+        slot = s.checked_sub(1);
+    }
+    tips.sort_unstable();
+    tips.get(tips.len() / 2).copied().unwrap_or(0)
 }
 
 fn tx_json(node: &Node, t: &super::index::TxRec) -> Value {
     let block = node.explorer.index.block_at(t.slot);
     let (to, value, input) = shape(&t.report);
+    let (units, price, tip) = paid(&t.report, base_fee_at(&node.explorer.index, t.slot));
     json!({
         "hash": data(&t.report.id),
         "blockHash": block.map(|b| data(&b.hash)),
@@ -425,11 +476,14 @@ fn tx_json(node: &Node, t: &super::index::TxRec) -> Value {
         "from": addr(t.report.sender.unwrap_or(Address([0; 20]))),
         "to": to.map(addr),
         "value": quantity(value * WEI_PER_UNIT),
-        "gas": quantity(gas_of(&t.report).into()),
-        "gasPrice": quantity(price_of(&t.report)),
+        "gas": quantity(units),
+        "gasPrice": quantity(price * WEI_PER_UNIT),
+        "maxFeePerGas": quantity(price * WEI_PER_UNIT),
+        "maxPriorityFeePerGas": quantity(tip * WEI_PER_UNIT),
         "input": data(&input),
         "nonce": "0x0",
-        "type": "0x0",
+        "type": "0x2",
+        "accessList": [],
         "chainId": quantity(chain_id(node).into()),
         "v": "0x0",
         "r": "0x0",
@@ -512,7 +566,7 @@ fn receipt_json(node: &Node, t: &super::index::TxRec) -> Value {
         TxOutcome::Deployed { contract, .. } => Some(addr(*contract)),
         _ => None,
     };
-    let gas = gas_of(&t.report);
+    let (units, price, _) = paid(&t.report, base_fee_at(&node.explorer.index, t.slot));
     json!({
         "transactionHash": data(&t.report.id),
         "transactionIndex": quantity(t.index as u128),
@@ -521,13 +575,13 @@ fn receipt_json(node: &Node, t: &super::index::TxRec) -> Value {
         "from": addr(t.report.sender.unwrap_or(Address([0; 20]))),
         "to": to.map(addr),
         "contractAddress": created,
-        "cumulativeGasUsed": quantity(gas.into()),
-        "gasUsed": quantity(gas.into()),
-        "effectiveGasPrice": quantity(price_of(&t.report)),
+        "cumulativeGasUsed": quantity(units),
+        "gasUsed": quantity(units),
+        "effectiveGasPrice": quantity(price * WEI_PER_UNIT),
         "status": if ok { "0x1" } else { "0x0" },
         "logs": logs,
         "logsBloom": data(&[0; 256]),
-        "type": "0x0",
+        "type": "0x2",
     })
 }
 
@@ -566,24 +620,59 @@ fn fee_history(node: &Node, p: &[Value]) -> Answer {
         .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(parse_quantity)))
         .unwrap_or(1)
         .clamp(1, 1024);
-    let newest = block_slot(&node.explorer.index, p.get(1))?.unwrap_or(0);
+    let index = &node.explorer.index;
+    let newest = block_slot(index, p.get(1))?.unwrap_or(0);
     let oldest = newest.saturating_sub(count - 1);
-    let n = (newest - oldest + 1) as usize;
-    let fee = quantity(FEE_PER_GAS * WEI_PER_UNIT);
-    let used: Vec<f64> = (oldest..=newest)
-        .map(|s| {
-            node.explorer
-                .index
-                .block_at(s)
-                .map_or(0.0, |b| b.gas as f64 / BLOCK_GAS_LIMIT as f64)
-        })
-        .collect();
-    let percentiles = p.get(2).and_then(Value::as_array).map_or(0, Vec::len);
+    let percentiles: Vec<f64> = p
+        .get(2)
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(Value::as_f64).collect())
+        .unwrap_or_default();
+    let mut base_fees = Vec::new();
+    let mut used = Vec::new();
+    let mut rewards = Vec::new();
+    // A skipped slot carries the base fee on unchanged and is empty.
+    let mut carried = base_fee_at(index, oldest);
+    for slot in oldest..=newest {
+        match index.block_at(slot) {
+            Some(b) => {
+                carried = b.base_fee;
+                base_fees.push(b.base_fee);
+                used.push(fullness_ppm(b.gas, b.tx_count) as f64 / 1e6);
+                let tips = tips_of(index, &b);
+                rewards.push(
+                    percentiles
+                        .iter()
+                        .map(|pc| {
+                            let at = ((pc.clamp(0.0, 100.0) / 100.0) * tips.len() as f64) as usize;
+                            let tip = tips.get(at.min(tips.len().saturating_sub(1))).copied();
+                            quantity(tip.unwrap_or(0) * WEI_PER_UNIT)
+                        })
+                        .collect::<Vec<_>>(),
+                );
+            }
+            None => {
+                base_fees.push(carried);
+                used.push(0.0);
+                rewards.push(vec![quantity(0); percentiles.len()]);
+            }
+        }
+    }
+    // One more: the base fee of the block after `newest`.
+    let next = match index.block_at(newest + 1) {
+        Some(b) => b.base_fee,
+        None if newest >= latest(index).unwrap_or(0) => node.net.chain().base_fee(),
+        None => carried,
+    };
+    base_fees.push(next);
     Ok(json!({
         "oldestBlock": quantity(oldest.into()),
-        "baseFeePerGas": vec![fee.clone(); n + 1],
+        "baseFeePerGas": base_fees
+            .iter()
+            .map(|f| quantity(f * WEI_PER_UNIT))
+            .collect::<Vec<_>>(),
         "gasUsedRatio": used,
-        "reward": vec![vec!["0x0"; percentiles]; n],
+        "reward": rewards,
     }))
 }
 
@@ -684,6 +773,22 @@ mod tests {
         Address([n; 20])
     }
 
+    #[test]
+    fn units_times_the_price_is_the_fee() {
+        let mut r = report(1, vec![]);
+        // 100 units at base fee 12 and tip 3: fee 1,500, of it 300 tip.
+        r.fee = 1_500;
+        r.tip = 300;
+        assert_eq!(paid(&r, 12), (100, 15, 3));
+        // No tip: the price is the base fee.
+        r.tip = 0;
+        r.fee = 1_200;
+        assert_eq!(paid(&r, 12), (100, 12, 0));
+        // A free transaction paid for nothing.
+        r.fee = 0;
+        assert_eq!(paid(&r, 12).0, 0);
+    }
+
     fn report(id: u8, events: Vec<(Address, Event)>) -> TxReport {
         let (emitters, events): (Vec<_>, Vec<_>) = events.into_iter().unzip();
         TxReport {
@@ -700,6 +805,8 @@ mod tests {
                 emitters,
             },
             fee: 1_000,
+            burned: 0,
+            tip: 0,
             calls: Vec::new(),
         }
     }
@@ -725,6 +832,7 @@ mod tests {
             txs,
             gas_used: 0,
             fees: 0,
+            base_fee: 10,
             rewards: vec![],
             paid_slot: None,
             paid_voters: vec![],

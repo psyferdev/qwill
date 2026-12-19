@@ -380,6 +380,7 @@ impl Node {
                     .num("bad_votes", done.bad_votes as u64)
                     .num("gas", done.gas_used)
                     .big("fees", done.fees)
+                    .big("base_fee", done.base_fee)
                     .raw("txs", &txs)
                     .raw("rewards", &rewards)
                     .raw("released", &released)

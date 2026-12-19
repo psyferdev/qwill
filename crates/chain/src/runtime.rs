@@ -137,9 +137,14 @@ impl Runtime {
             amount: 5,
         }
         .encode();
-        self.check(&ledger, network, alice, &transfer)
+        let price = api::Price {
+            base_fee: crate::settings::BASE_FEE_FLOOR,
+            max_fee: crate::settings::BASE_FEE_FLOOR,
+            tip: 0,
+        };
+        self.check(&ledger, network, alice, price, &transfer)
             .map_err(|e| fail("CHECK", e.to_string()))?;
-        self.fee_cap(&ledger, network, &transfer)
+        self.fee_cap(&ledger, network, &transfer, price.max_fee)
             .map_err(|e| fail("FEE_CAP", e.to_string()))?;
         self.params(&ledger, network, 0, 4)
             .map_err(|e| fail("PARAMS", e.to_string()))?;
@@ -153,7 +158,7 @@ impl Runtime {
             slot: 1,
             sender: Some(alice),
         };
-        match self.apply(world, 0, &transfer) {
+        match self.apply(world, 0, bob, price, &transfer) {
             Applied::Ran { applied, .. } if applied.outcome == api::outcome::MOVED => {}
             Applied::Ran { applied, .. } => {
                 return Err(fail(
@@ -213,17 +218,19 @@ impl Runtime {
         result
     }
 
-    /// `CHECK`: could `sender` pay for `body` now?
+    /// `CHECK`: could `sender` pay for `body` now, at `price`?
     pub(crate) fn check(
         &self,
         ledger: &Ledger,
         network: Network,
         sender: Address,
+        price: api::Price,
         body: &[u8],
     ) -> Result<()> {
         let mut host = Host::new(Env::Read { ledger, network });
         let input = api::Check {
             sender: sender.0,
+            price,
             body,
         }
         .encode();
@@ -236,10 +243,18 @@ impl Runtime {
         }
     }
 
-    /// `FEE_CAP`: the most `body` can cost under this runtime.
-    pub(crate) fn fee_cap(&self, ledger: &Ledger, network: Network, body: &[u8]) -> Result<u128> {
+    /// `FEE_CAP`: the most `body` can cost under this runtime, at
+    /// `max_fee` per gas.
+    pub(crate) fn fee_cap(
+        &self,
+        ledger: &Ledger,
+        network: Network,
+        body: &[u8],
+        max_fee: u128,
+    ) -> Result<u128> {
         let mut host = Host::new(Env::Read { ledger, network });
         let mut input = vec![api::method::FEE_CAP];
+        input.extend_from_slice(&max_fee.to_le_bytes());
         input.extend_from_slice(body);
         let out = self.run(&mut host, &input).map_err(Error::Runtime)?;
         let mut r = api::Reader::new(&out);
@@ -263,7 +278,14 @@ impl Runtime {
     }
 
     /// `APPLY`: runs one signed transaction. See [`Applied`].
-    pub(crate) fn apply(&self, world: World<'_>, nonce: u64, body: &[u8]) -> Applied {
+    pub(crate) fn apply(
+        &self,
+        world: World<'_>,
+        nonce: u64,
+        proposer: Address,
+        price: api::Price,
+        body: &[u8],
+    ) -> Applied {
         let slot = world.slot;
         let sender = world.sender.expect("APPLY has a sender");
         let mut host = Host::new(Env::Write(world));
@@ -271,6 +293,8 @@ impl Runtime {
             slot,
             sender: sender.0,
             nonce,
+            proposer: proposer.0,
+            price,
             body,
         }
         .encode();
@@ -338,6 +362,10 @@ pub(crate) fn status_error(status: u8, a: u128, b: u128) -> Option<Error> {
         api::status::CANNOT_PAY_FEE => Error::CannotPayFee { have: a, need: b },
         api::status::INSUFFICIENT_FUNDS => Error::InsufficientFunds { have: a, need: b },
         api::status::UNKNOWN_KIND => Error::Malformed("transaction kind"),
+        api::status::FEE_TOO_LOW => Error::FeeTooLow {
+            base_fee: a,
+            max_fee: b,
+        },
         other => Error::Runtime(format!("unknown refusal {other}")),
     })
 }

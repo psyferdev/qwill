@@ -100,4 +100,22 @@ impl Wallet {
     pub fn sign_tx(&mut self, chain: ChainId, nonce: u64, body: Body) -> Result<SignedTx> {
         SignedTx::sign(chain, DEFAULT_BACKEND, &mut *self.identity, nonce, body)
     }
+
+    /// Signs `body` offering `fees` (`None`: the floor price, no tip).
+    pub fn sign_tx_with(
+        &mut self,
+        chain: ChainId,
+        nonce: u64,
+        fees: Option<crate::tx::FeeCaps>,
+        body: Body,
+    ) -> Result<SignedTx> {
+        SignedTx::sign_with(
+            chain,
+            DEFAULT_BACKEND,
+            &mut *self.identity,
+            nonce,
+            fees,
+            body,
+        )
+    }
 }

@@ -98,7 +98,8 @@ pub mod method {
     pub const APPLY: u8 = 2;
     /// [`super::EndBlock`] → [`super::Payouts`]: create and share the reward.
     pub const END_BLOCK: u8 = 3;
-    /// `body` → `u128`: the most this body can cost.
+    /// `max_fee_per_gas` (u128), then `body` → `u128`: the most this body
+    /// can cost at that price.
     pub const FEE_CAP: u8 = 4;
     /// [`super::ParamsAt`] → [`super::Params`]: the numbers, for display.
     pub const PARAMS: u8 = 5;
@@ -115,6 +116,9 @@ pub mod status {
     pub const INSUFFICIENT_FUNDS: u8 = 3;
     /// The runtime does not know this kind of transaction.
     pub const UNKNOWN_KIND: u8 = 4;
+    /// `a` = the block's base fee per gas, `b` = the most the sender would
+    /// pay per gas: it waits until the base fee comes down.
+    pub const FEE_TOO_LOW: u8 = 5;
 }
 
 /// What happened to a transaction that ran.
@@ -257,18 +261,48 @@ impl Version {
     }
 }
 
-/// `CHECK`: could `sender` pay for `body` right now?
+/// Prices per gas for one transaction (all in smallest units).
+///
+/// A transaction is charged in gas units (`FEE_BASE` is a fixed number of
+/// them, a deploy adds some per code byte) at `min(max_fee, base_fee + tip)`
+/// per unit. It may run only if `max_fee >= base_fee`. The base fee moves
+/// with demand, block by block (the node keeps it); a transaction signed
+/// without prices offers the floor price and no tip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Price {
+    /// The block's base fee per gas.
+    pub base_fee: u128,
+    /// The most the sender pays per gas, tip included.
+    pub max_fee: u128,
+    /// What the sender offers the proposer per gas on top of the base fee.
+    pub tip: u128,
+}
+
+impl Price {
+    fn write(&self, w: Writer) -> Writer {
+        w.u128(self.base_fee).u128(self.max_fee).u128(self.tip)
+    }
+    fn read(r: &mut Reader<'_>) -> Option<Self> {
+        Some(Self {
+            base_fee: r.u128()?,
+            max_fee: r.u128()?,
+            tip: r.u128()?,
+        })
+    }
+}
+
+/// `CHECK`: could `sender` pay for `body` right now, at `price`?
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check<'a> {
     pub sender: [u8; 20],
+    pub price: Price,
     pub body: &'a [u8],
 }
 
 impl<'a> Check<'a> {
     pub fn encode(&self) -> Vec<u8> {
-        Writer::new()
-            .u8(method::CHECK)
-            .raw(&self.sender)
+        self.price
+            .write(Writer::new().u8(method::CHECK).raw(&self.sender))
             .bytes(self.body)
             .finish()
     }
@@ -276,6 +310,7 @@ impl<'a> Check<'a> {
     pub fn decode(r: &mut Reader<'a>) -> Option<Self> {
         Some(Self {
             sender: r.address()?,
+            price: Price::read(r)?,
             body: r.bytes()?,
         })
     }
@@ -313,16 +348,23 @@ pub struct Apply<'a> {
     pub slot: u64,
     pub sender: [u8; 20],
     pub nonce: u64,
+    /// Who made the block: tips go to it.
+    pub proposer: [u8; 20],
+    pub price: Price,
     pub body: &'a [u8],
 }
 
 impl<'a> Apply<'a> {
     pub fn encode(&self) -> Vec<u8> {
-        Writer::new()
-            .u8(method::APPLY)
-            .u64(self.slot)
-            .raw(&self.sender)
-            .u64(self.nonce)
+        self.price
+            .write(
+                Writer::new()
+                    .u8(method::APPLY)
+                    .u64(self.slot)
+                    .raw(&self.sender)
+                    .u64(self.nonce)
+                    .raw(&self.proposer),
+            )
             .bytes(self.body)
             .finish()
     }
@@ -331,6 +373,8 @@ impl<'a> Apply<'a> {
             slot: r.u64()?,
             sender: r.address()?,
             nonce: r.u64()?,
+            proposer: r.address()?,
+            price: Price::read(r)?,
             body: r.bytes()?,
         })
     }
@@ -351,6 +395,10 @@ pub struct Applied {
     pub gas_used: u64,
     /// For `LEAVING`: the slot the seat stops voting.
     pub leaves_at: u64,
+    /// The part of `fee` destroyed (the base fee above the floor).
+    pub burned: u128,
+    /// The part of `fee` paid to the proposer.
+    pub tipped: u128,
 }
 
 impl Applied {
@@ -363,6 +411,8 @@ impl Applied {
             .u128(self.fee)
             .u64(self.gas_used)
             .u64(self.leaves_at)
+            .u128(self.burned)
+            .u128(self.tipped)
             .finish()
     }
     pub fn decode(bytes: &[u8]) -> Option<Self> {
@@ -375,6 +425,8 @@ impl Applied {
             fee: r.u128()?,
             gas_used: r.u64()?,
             leaves_at: r.u64()?,
+            burned: r.u128()?,
+            tipped: r.u128()?,
         })
     }
 }

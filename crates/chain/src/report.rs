@@ -59,6 +59,8 @@ pub struct Finalized {
     /// Coins (smallest units) the transactions paid, shared among the
     /// validators in `rewards`.
     pub fees: u128,
+    /// The base fee per gas this block charged (`fees.rs`).
+    pub base_fee: u128,
     /// What the PARENT's slot (`paid_slot`) earned: a slot is paid when the
     /// next block names its voters (`chain::Pending`).
     pub rewards: Vec<Reward>,
@@ -99,6 +101,10 @@ pub struct TxReport {
     /// Coins (smallest units) this transaction paid. `0` for a rejected one,
     /// a rotation announcement, or a leave.
     pub fee: u128,
+    /// The part of `fee` burned: the base fee above the floor (`fees.rs`).
+    pub burned: u128,
+    /// The part of `fee` paid to the block's proposer as a tip.
+    pub tip: u128,
     /// Every contract call it made, nested ones and failed ones included
     /// (`qwill_contracts::Frame`), in the order they started. Empty for a
     /// transaction that called no contract. For explorers: not part of what

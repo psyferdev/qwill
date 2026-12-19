@@ -352,6 +352,17 @@ impl Validator {
         SignedTx::sign(chain, self.scheme, &mut *self.identity, nonce, body)
     }
 
+    /// Signs `body` offering `fees` (`None`: the floor price, no tip).
+    pub fn sign_tx_with(
+        &mut self,
+        chain: ChainId,
+        nonce: u64,
+        fees: Option<crate::tx::FeeCaps>,
+        body: Body,
+    ) -> Result<SignedTx> {
+        SignedTx::sign_with(chain, self.scheme, &mut *self.identity, nonce, fees, body)
+    }
+
     /// First chain slot of the vote key in use, and its capacity.
     pub fn key_span(&self) -> (u64, u32) {
         (self.key.first_slot, self.key.vote.public_key().capacity())

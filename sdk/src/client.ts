@@ -13,9 +13,14 @@
 //   other through `QwillWallet`'s queue, so they never take the same number.
 // - Nothing here trusts the node with a key: it only ever sees signed
 //   transactions.
+// - Fees work like EIP-1559: every transaction is signed with fee caps
+//   (`FeeCaps`). By default the max fee is twice the current base fee plus
+//   the suggested tip, so a transaction still gets in if blocks fill up
+//   while it waits; it only ever pays the base fee plus the tip.
 
 import {
   type CoinAmount,
+  type FeeCaps,
   type Identity,
   type Network,
   encodeCallWithBody,
@@ -178,6 +183,22 @@ export class QwillClient {
     return big(await this.rpc<string>('eth_getBalance', [address, 'latest'])) / WEI_PER_UNIT;
   }
 
+  /** The next block's base fee per gas, in smallest units. */
+  async getBaseFee(): Promise<bigint> {
+    return big(await this.rpc<string>('eth_gasPrice')) / WEI_PER_UNIT;
+  }
+
+  /** A tip per gas that recent blocks were paid (0 while blocks have room). */
+  async getSuggestedTip(): Promise<bigint> {
+    return big(await this.rpc<string>('eth_maxPriorityFeePerGas')) / WEI_PER_UNIT;
+  }
+
+  /** Caps that get a transaction in now and for a while if fees rise. */
+  async suggestFees(): Promise<FeeCaps> {
+    const [base, tip] = await Promise.all([this.getBaseFee(), this.getSuggestedTip()]);
+    return { maxFeePerGas: 2n * base + tip, tipPerGas: tip };
+  }
+
   /** The next transaction number for `address` (counting waiting ones). */
   async getNonce(address: string): Promise<bigint> {
     return big(await this.rpc<string>('eth_getTransactionCount', [address, 'pending']));
@@ -307,12 +328,16 @@ export class QwillWallet {
     return this.send(encodeDeployBody(salt, gasLimit, code, init));
   }
 
-  /** Signs `body` with the next nonce, sends it, waits for its block. */
-  send(body: Uint8Array): Promise<Sent> {
+  /**
+   * Signs `body` with the next nonce, sends it, waits for its block. Fee
+   * caps come from `client.suggestFees()` unless given.
+   */
+  send(body: Uint8Array, { fees }: { fees?: FeeCaps } = {}): Promise<Sent> {
     const run = async () => {
       const info = await this.client.chainInfo();
       const nonce = await this.client.getNonce(this.address);
-      const { tx } = signBody(this.identity, info.network, info.genesis, nonce, body);
+      const caps = fees ?? (await this.client.suggestFees());
+      const { tx } = signBody(this.identity, info.network, info.genesis, nonce, body, { fees: caps });
       const hash = await this.client.sendRaw(tx);
       return { hash, receipt: await this.client.waitForReceipt(hash) };
     };

@@ -2,8 +2,8 @@
 //! against the state root.
 //!
 //! ```text
-//!   "qwill-snapshot/2"  network  genesis  next_slot  head  head_time  state_root
-//!   pending slot · ledger · seats · vote keys · utility · runtime · upgrades
+//!   "qwill-snapshot/3"  network  genesis  next_slot  head  head_time  state_root
+//!   pending slot · base fee · head votes · ledger · seats · vote keys · utility · runtime · upgrades
 //!   · programs · contracts
 //! ```
 //!
@@ -30,7 +30,7 @@ use crate::hash::Hash;
 use crate::network::Network;
 
 /// The first bytes of every snapshot.
-pub const MAGIC: &[u8; 16] = b"qwill-snapshot/2";
+pub const MAGIC: &[u8; 16] = b"qwill-snapshot/3";
 
 /// What a snapshot says about itself (its header), read without rebuilding
 /// anything: nothing here is checked yet.

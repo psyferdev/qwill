@@ -54,6 +54,8 @@ pub enum Error {
     NoKeyForSlot { who: Address, slot: u64 },
     #[error("bad vote: {0}")]
     BadVote(String),
+    #[error("the base fee is {base_fee} per gas and this transaction pays at most {max_fee}: sign it with a higher max fee, or send it when the base fee has come down")]
+    FeeTooLow { base_fee: u128, max_fee: u128 },
     #[error("bad votes for the parent block: {0}")]
     BadLastCommit(&'static str),
     #[error("bad snapshot: {0}")]

@@ -33,6 +33,8 @@ const SIGN_CONTEXT = utf8ToBytes('pqchain/tx/v0');
 const ADDRESS_DOMAIN = 'qwill/address/v0';
 /** `TX_DOMAIN` in crates/chain/src/settings.rs */
 const TX_DOMAIN = utf8ToBytes('qwill/tx/v1');
+/** `TX_DOMAIN_V2` in crates/chain/src/settings.rs: transactions with fee caps. */
+const TX_DOMAIN_V2 = utf8ToBytes('qwill/tx/v2');
 /** `TX_ID_DOMAIN` in crates/chain/src/settings.rs */
 const TX_ID_DOMAIN = 'qwill/tx-id/v0';
 /** `ADDRESS_LEN` in crates/contracts/src/types.rs */
@@ -300,22 +302,38 @@ export function signContractMessage(
 }
 
 /**
+ * What a transaction offers to pay per unit of gas (`FeeCaps` in
+ * crates/chain/src/tx.rs), in smallest QWL units: it pays the block's base
+ * fee plus `tipPerGas`, never more than `maxFeePerGas`. Without caps a
+ * transaction pays the floor price and no tip, and waits while the base fee
+ * is above the floor.
+ */
+export type FeeCaps = { maxFeePerGas: bigint; tipPerGas: bigint };
+
+function checkCaps(fees: FeeCaps): void {
+  if (fees.maxFeePerGas < 0n || fees.tipPerGas < 0n || fees.maxFeePerGas >= 1n << 128n) {
+    throw new Error('fee caps must be whole numbers that fit in 128 bits');
+  }
+  if (fees.tipPerGas > fees.maxFeePerGas) throw new Error('the tip cannot be above the max fee');
+}
+
+/**
  * `signed_bytes` in crates/chain/src/tx.rs: domain, network, genesis id,
- * nonce, body.
+ * nonce, body; with fee caps, the v2 domain and both caps after the nonce.
  */
 export function signedBytesOf(
   network: Network,
   genesis: string,
   nonce: bigint,
   body: Uint8Array,
+  fees?: FeeCaps,
 ): Uint8Array {
-  return concatBytes(
-    TX_DOMAIN,
-    Uint8Array.of(NETWORKS[network]),
-    hexToBytes(parseGenesis(genesis)),
-    u64(nonce),
-    body,
-  );
+  const chain = concatBytes(Uint8Array.of(NETWORKS[network]), hexToBytes(parseGenesis(genesis)));
+  if (fees) {
+    checkCaps(fees);
+    return concatBytes(TX_DOMAIN_V2, chain, u64(nonce), u128(fees.maxFeePerGas), u128(fees.tipPerGas), body);
+  }
+  return concatBytes(TX_DOMAIN, chain, u64(nonce), body);
 }
 
 export function signedBytes(request: TransferRequest): Uint8Array {
@@ -339,7 +357,7 @@ export type SignedTransfer = {
 export function signTransfer(
   identity: Identity,
   request: TransferRequest,
-  options: { deterministic?: boolean } = {},
+  options: { deterministic?: boolean; fees?: FeeCaps } = {},
 ): SignedTransfer {
   return signBody(
     identity,
@@ -355,7 +373,8 @@ export function signTransfer(
  * Signs any body (made by `encodeTransferBody` or `encodeCallBody`) and
  * returns the whole transaction as `Tx::Signed(..).encode()` would:
  * tag 0, nonce, body, then the signature in wire form
- * `[scheme id][public key][signature]` with a length in front.
+ * `[scheme id][public key][signature]` with a length in front. With
+ * `options.fees`, tag 3 and the two caps after the nonce.
  */
 export function signBody(
   identity: Identity,
@@ -363,10 +382,11 @@ export function signBody(
   genesis: string,
   nonce: bigint,
   body: Uint8Array,
-  options: { deterministic?: boolean } = {},
+  options: { deterministic?: boolean; fees?: FeeCaps } = {},
 ): SignedTransfer {
   if (nonce < 0n || nonce > U64_MAX) throw new Error('the transaction number does not fit');
-  const message = signedBytesOf(network, genesis, nonce, body);
+  const fees = options.fees;
+  const message = signedBytesOf(network, genesis, nonce, body, fees);
   const signature = ml_dsa44.sign(message, identity.secretKey, {
     context: SIGN_CONTEXT,
     ...(options.deterministic ? { extraEntropy: false as const } : {}),
@@ -375,7 +395,10 @@ export function signBody(
     throw new Error('internal error: the signature did not verify');
   }
   const wire = concatBytes(Uint8Array.of(SCHEME_ID_ML_DSA), identity.publicKey, signature);
-  const tx = concatBytes(Uint8Array.of(0), u64(nonce), body, u32(wire.length), wire);
+  const head = fees
+    ? concatBytes(Uint8Array.of(3), u64(nonce), u128(fees.maxFeePerGas), u128(fees.tipPerGas))
+    : concatBytes(Uint8Array.of(0), u64(nonce));
+  const tx = concatBytes(head, body, u32(wire.length), wire);
   return { tx: bytesToHex(tx), sender: identity.address };
 }
 

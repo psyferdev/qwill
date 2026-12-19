@@ -25,7 +25,8 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use qwill_runtime_api::{
     kind, method, nr, outcome, status, Applied, Apply, CallArgs, Check, DeployArgs, EndBlock,
-    Params, ParamsAt, Payout, Payouts, Reader, Verdict, Version, Writer, FEE_POOL, SPEC_NAME,
+    Params, ParamsAt, Payout, Payouts, Price, Reader, Verdict, Version, Writer, FEE_POOL,
+    SPEC_NAME,
 };
 
 // ── The rules ───────────────────────────────────────────────────────────
@@ -313,39 +314,61 @@ fn parse(bytes: &[u8]) -> Option<Body<'_>> {
     r.is_empty().then_some(body)
 }
 
-fn gas_fee(units: u64) -> u128 {
-    u128::from(units) * FEE_PER_GAS
-}
+// ── Fees ────────────────────────────────────────────────────────────────
+//
+// A transaction is measured in gas units: `FEE_BASE / FEE_PER_GAS` for
+// being a transaction, the gas its call or deploy used, and
+// `FEE_PER_DEPLOY_BYTE / FEE_PER_GAS` per byte of code it leaves. It pays
+// those units at `min(max_fee, base_fee + tip)` each. `FEE_PER_GAS` is the
+// floor the base fee never goes below, so a transaction signed without
+// prices (max fee = the floor, no tip) costs exactly what it always did
+// while the chain is quiet.
+//
+// Where a fee goes: the floor part is shared by the slot's validators (as
+// always); the base fee above the floor is burned, so a proposer gains
+// nothing by filling blocks to push it up; the tip goes to the proposer.
 
-fn code_fee(bytes: usize) -> u128 {
-    bytes as u128 * FEE_PER_DEPLOY_BYTE
-}
-
-/// The most `body` can cost.
-fn fee_cap(body: &Body) -> u128 {
+/// Gas units a transaction pays for, having used `gas_used`.
+fn units(body: &Body, gas_used: u64) -> u128 {
+    let base = FEE_BASE / FEE_PER_GAS;
     match body {
         Body::Leave => 0,
-        Body::Transfer { .. } => FEE_BASE,
-        Body::Call { gas, .. } => FEE_BASE + gas_fee((*gas).min(MAX_TX_GAS)),
-        Body::Deploy { gas, code, .. } => {
-            FEE_BASE + gas_fee((*gas).min(MAX_TX_GAS)) + code_fee(code.len())
+        Body::Transfer { .. } => base,
+        Body::Call { .. } => base + u128::from(gas_used),
+        Body::Deploy { code, .. } => {
+            base + u128::from(gas_used) + code.len() as u128 * FEE_PER_DEPLOY_BYTE / FEE_PER_GAS
         }
     }
 }
 
-/// What `body` costs, having used `gas_used`. Never more than `fee_cap`.
-fn fee_due(body: &Body, gas_used: u64) -> u128 {
-    let fee = match body {
-        Body::Leave => 0,
-        Body::Transfer { .. } => FEE_BASE,
-        Body::Call { .. } => FEE_BASE + gas_fee(gas_used),
-        Body::Deploy { code, .. } => FEE_BASE + gas_fee(gas_used) + code_fee(code.len()),
-    };
-    fee.min(fee_cap(body))
+/// The most gas units `body` can pay for.
+fn units_cap(body: &Body) -> u128 {
+    match body {
+        Body::Call { gas, .. } | Body::Deploy { gas, .. } => units(body, (*gas).min(MAX_TX_GAS)),
+        _ => units(body, 0),
+    }
 }
 
-fn verdict(sender: &[u8; 20], body: &Body) -> Verdict {
-    let fee = fee_cap(body);
+/// The most `body` can cost at `max_fee` per gas: what is reserved.
+fn fee_cap(body: &Body, max_fee: u128) -> u128 {
+    units_cap(body).saturating_mul(max_fee)
+}
+
+/// What each unit costs: the base fee plus as much of the tip as the
+/// sender's maximum leaves room for.
+fn unit_price(price: &Price) -> u128 {
+    price.max_fee.min(price.base_fee.saturating_add(price.tip))
+}
+
+fn verdict(sender: &[u8; 20], body: &Body, price: &Price) -> Verdict {
+    if price.max_fee < price.base_fee {
+        return Verdict {
+            status: status::FEE_TOO_LOW,
+            a: price.base_fee,
+            b: price.max_fee,
+        };
+    }
+    let fee = fee_cap(body, price.max_fee);
     let have = sys::balance(sender);
     if have < fee {
         return Verdict {
@@ -368,6 +391,13 @@ fn verdict(sender: &[u8; 20], body: &Body) -> Verdict {
         }
     }
     Verdict::default()
+}
+
+/// Takes coins out of existence (the burned part of a fee).
+fn burn(from: &[u8; 20], amount: u128) {
+    let have = sys::balance(from);
+    sys::set_balance(from, have - amount);
+    sys::set_issued(sys::issued() - amount);
 }
 
 /// Moves coins. Nothing changes if it fails: `Err((have, need))`.
@@ -437,13 +467,13 @@ fn apply(tx: Apply) -> Applied {
     if tx.nonce != expected {
         return rejected(status::BAD_NONCE, expected.into(), tx.nonce.into());
     }
-    let check = verdict(&tx.sender, &body);
+    let check = verdict(&tx.sender, &body, &tx.price);
     if check.status != status::OK {
         return rejected(check.status, check.a, check.b);
     }
 
     // Reserve the most it can cost, and use the number.
-    let cap = fee_cap(&body);
+    let cap = fee_cap(&body, tx.price.max_fee);
     transfer(&tx.sender, &FEE_POOL, cap).expect("balance was just checked");
     sys::set_nonce(&tx.sender, expected + 1);
 
@@ -508,11 +538,21 @@ fn apply(tx: Apply) -> Applied {
     }
 
     // What it really cost; the rest of the reservation goes back.
-    let fee = fee_due(&body, done.gas_used);
+    let used = units(&body, done.gas_used).min(units_cap(&body));
+    let price = unit_price(&tx.price);
+    let fee = used * price;
     if cap > fee {
         transfer(&FEE_POOL, &tx.sender, cap - fee).expect("the pool holds the reservation");
     }
+    // The floor stays in the pool for the validators; the base fee above it
+    // is burned; the tip goes to the proposer.
+    let burned = used * tx.price.base_fee.saturating_sub(FEE_PER_GAS);
+    let tipped = used * (price - tx.price.base_fee);
+    burn(&FEE_POOL, burned);
+    transfer(&FEE_POOL, &tx.proposer, tipped).expect("the pool holds the fee");
     done.fee = fee;
+    done.burned = burned;
+    done.tipped = tipped;
     done
 }
 
@@ -590,7 +630,7 @@ fn run(input: &[u8]) -> Option<Vec<u8>> {
         method::CHECK => {
             let check = Check::decode(&mut r)?;
             match parse(check.body) {
-                Some(body) => verdict(&check.sender, &body).encode(),
+                Some(body) => verdict(&check.sender, &body, &check.price).encode(),
                 None => Verdict {
                     status: status::UNKNOWN_KIND,
                     a: 0,
@@ -601,7 +641,12 @@ fn run(input: &[u8]) -> Option<Vec<u8>> {
         }
         method::APPLY => apply(Apply::decode(&mut r)?).encode(),
         method::END_BLOCK => end_block(EndBlock::decode(&mut r)?).encode(),
-        method::FEE_CAP => Writer::new().u128(fee_cap(&parse(r.rest())?)).finish(),
+        method::FEE_CAP => {
+            let max_fee = r.u128()?;
+            Writer::new()
+                .u128(fee_cap(&parse(r.rest())?, max_fee))
+                .finish()
+        }
         method::PARAMS => params(ParamsAt::decode(&mut r)?).encode(),
         _ => return None,
     })

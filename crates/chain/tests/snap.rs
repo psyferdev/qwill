@@ -285,3 +285,40 @@ fn calls_with_coins_and_contract_messages_from_the_wallet_are_read_the_same() {
         Ok(None)
     );
 }
+
+/// A transfer signed with fee caps by the wallet code (`signBody` with
+/// `fees`): tag 3, domain `qwill/tx/v2`. The chain reads the same caps and
+/// the same signer, and the caps are covered by the signature.
+#[test]
+fn a_transfer_with_fee_caps_from_the_wallet_is_read_the_same() {
+    let v = vector("fee-vector.txt");
+    let bytes = unhex(&v["tx"]);
+    assert_eq!(bytes[0], 3, "a priced transaction");
+    let signed = signed(&v["tx"]);
+    let caps = signed.fees.expect("fee caps");
+    assert_eq!(caps.max_fee_per_gas.to_string(), v["max_fee_per_gas"]);
+    assert_eq!(caps.tip_per_gas.to_string(), v["tip_per_gas"]);
+    assert_eq!(signed.nonce, 9);
+    let Body::Transfer { coin, to, amount } = signed.body.clone() else {
+        panic!("expected a transfer: {:?}", signed.body);
+    };
+    assert_eq!(coin, Coin::Native);
+    assert_eq!(to, Address([0xcd; 20]));
+    assert_eq!(amount.to_string(), v["amount_units"]);
+    let expected = Wallet::new("x", &seed()).unwrap().address;
+    assert_eq!(signed.sender(on(Network::Testnet)).unwrap(), expected);
+    assert_eq!(format!("{expected}"), v["address"]);
+    assert_eq!(
+        hex(&Tx::Signed(signed.clone()).id()),
+        v["id"].trim_start_matches("0x")
+    );
+    // Re-encoding gives the same bytes.
+    assert_eq!(Tx::Signed(signed.clone()).encode(), bytes);
+    // A different tip is a different message: the signature no longer fits.
+    let mut raised = signed;
+    raised.fees = Some(qwill_chain::FeeCaps {
+        max_fee_per_gas: caps.max_fee_per_gas,
+        tip_per_gas: caps.tip_per_gas + 1,
+    });
+    assert!(raised.sender(on(Network::Testnet)).is_err());
+}

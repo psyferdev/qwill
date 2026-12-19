@@ -114,12 +114,19 @@ pub const FEE_PER_GAS: u128 = 10;
 /// Per byte of code a deploy stores. Equal to the price of a unit of gas, so
 /// one rule to remember: a byte stored costs as much as a step run.
 pub const FEE_PER_DEPLOY_BYTE: u128 = 10;
-/// Percent of each fee shared among the validators, split by the same utility
-/// points as the reward. 100 means nothing burns, and that is the only value
-/// the code supports (burning is not built); the compile-time check keeps the
-/// number honest.
-pub const FEE_SHARED_PERCENT: u64 = 100;
-const _: () = assert!(FEE_SHARED_PERCENT == 100);
+
+// ── The fee market (`fees.rs`) ──────────────────────────────────────────
+/// The lowest the base fee per gas goes: the fixed price before the fee
+/// market, so a quiet chain costs what it always did.
+pub const BASE_FEE_FLOOR: u128 = FEE_PER_GAS;
+/// The highest it goes: 10,000x the floor.
+pub const BASE_FEE_CEILING: u128 = FEE_PER_GAS * 10_000;
+/// How full a block is meant to be, in parts per million of whichever
+/// fills first, its gas or its transaction count. Fuller blocks raise the
+/// base fee, emptier ones lower it.
+pub const BLOCK_TARGET_PPM: u64 = 500_000;
+/// The most the base fee moves per block: 1/8 (12.5%), as Ethereum's.
+pub const BASE_FEE_CHANGE_DENOMINATOR: u128 = 8;
 
 // ── Mainnet ─────────────────────────────────────────────────────────────
 // Everything above is shared by both networks unless it says TESTNET. These
@@ -200,6 +207,8 @@ pub(crate) const TX_ID_DOMAIN: &str = "qwill/tx-id/v0";
 pub(crate) const VOTE_DOMAIN: &[u8] = b"qwill/vote/v1";
 /// v1: signed for a chain (network and genesis id), not only a network (QW-11).
 pub(crate) const TX_DOMAIN: &[u8] = b"qwill/tx/v1";
+/// The same, for a transaction that names its prices (`FeeCaps`).
+pub(crate) const TX_DOMAIN_V2: &[u8] = b"qwill/tx/v2";
 /// v1: signed for a chain (network and genesis id, zero for founders) (QW-11).
 pub(crate) const ANNOUNCE_DOMAIN: &[u8] = b"qwill/rotate/v1";
 
