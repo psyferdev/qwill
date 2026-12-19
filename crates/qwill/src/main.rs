@@ -23,6 +23,7 @@ mod genesis;
 mod hex;
 mod home;
 mod log;
+mod netnode;
 mod node;
 mod proof;
 mod rotate;
@@ -66,6 +67,8 @@ qwill: short names for the long commands
                                chain's state root; more: qwill proof --help
   qwill snapshot fetch           the chain's whole state at one slot, checked;
                                more: qwill snapshot --help
+  qwill node init | run          a validator on its own machine, on the
+                               post-quantum network; more: qwill node --help
 
 Keys live in $QWILL_HOME (default ~/.qwill).
 ";
@@ -90,6 +93,7 @@ fn main() -> ExitCode {
         "genesis" => genesis::run(rest),
         "proof" => proof::run(rest),
         "snapshot" => snapshot::run(rest),
+        "node" => netnode::run(rest),
         "help" | "--help" | "-h" => {
             print!("{HELP}");
             Ok(ExitCode::SUCCESS)

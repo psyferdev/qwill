@@ -25,6 +25,7 @@ pub mod engine;
 pub mod handshake;
 pub mod identity;
 pub mod message;
+pub mod node;
 pub mod secure;
 
 pub use handshake::{accept, connect, Handshake};

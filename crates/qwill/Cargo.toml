@@ -17,6 +17,7 @@ qwill-votes = { path = "../votes" }
 qwill-chain = { path = "../chain" }
 qwill-vm = { path = "../vm" }  # `qwill contract`: check a contract loads, read its ABI
 qwill-contracts = { path = "../contracts" }
+qwill-net = { path = "../net" }  # `qwill node`: validators on separate machines
 rand_core = { version = "0.6", features = ["getrandom"] }
 sha2 = "0.10"  # media CIDs (sha2-256, the hash IPFS uses)
 serde_json = "1"  # ABI manifests (`qwill contract`): the one place the CLI reads arbitrary JSON

@@ -59,6 +59,7 @@ impl fmt::Debug for NodeId {
 pub struct NodeKey {
     signer: Box<dyn Signer>,
     public: Vec<u8>,
+    seed: zeroize::Zeroizing<[u8; 32]>,
 }
 
 impl NodeKey {
@@ -68,7 +69,17 @@ impl NodeKey {
             .generate_from_seed(seed)
             .map_err(|e| Error::Crypto(e.to_string()))?;
         let public = signer.public_key();
-        Ok(Self { signer, public })
+        Ok(Self {
+            signer,
+            public,
+            seed: zeroize::Zeroizing::new(*seed),
+        })
+    }
+
+    /// Another handle on the same key, so handshakes on several
+    /// connections can sign at once.
+    pub fn fork(&self) -> Result<Self> {
+        Self::from_seed(&self.seed)
     }
 
     pub fn id(&self) -> NodeId {

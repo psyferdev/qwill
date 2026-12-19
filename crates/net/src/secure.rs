@@ -47,6 +47,11 @@ impl<R: Read> SecureReader<R> {
         }
     }
 
+    /// The stream underneath.
+    pub fn inner(&self) -> &R {
+        &self.inner
+    }
+
     /// The next frame's plaintext.
     pub fn read_frame(&mut self) -> Result<Vec<u8>> {
         let mut len = [0u8; 4];
@@ -88,6 +93,11 @@ impl<W: Write> SecureWriter<W> {
             cipher,
             counter: 0,
         }
+    }
+
+    /// The stream underneath.
+    pub fn inner(&self) -> &W {
+        &self.inner
     }
 
     /// Sends one frame.

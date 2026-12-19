@@ -113,6 +113,11 @@ impl Engine {
         now_ms.saturating_sub(self.start_ms) / self.slot_ms
     }
 
+    /// How long a slot lasts.
+    pub fn slot_ms(&self) -> u64 {
+        self.slot_ms
+    }
+
     pub fn validator(&self) -> Option<&Validator> {
         self.validator.as_ref()
     }
