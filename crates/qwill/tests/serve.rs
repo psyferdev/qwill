@@ -850,6 +850,11 @@ fn the_explorer_follows_tokens_validators_and_epochs() {
     );
     let (_, page) = get(&node, &format!("/api/explorer/address?address={moon}"));
     assert!(page.contains("\"internal_count\":2"), "{page}");
+    // A token runs code built into the node: no source to publish for it.
+    let (status, source) = get(&node, &format!("/api/explorer/source?address={moon}"));
+    assert_eq!(status, 200, "{source}");
+    assert!(source.contains("\"program\":false"), "{source}");
+    assert!(source.contains("\"count\":0"), "{source}");
     assert!(tokens.contains("\"name\":\"Moon Coin\""), "{tokens}");
     assert!(tokens.contains("\"decimals\":6"), "{tokens}");
 

@@ -9,6 +9,9 @@
 //!   qwill contract read CONTRACT METHOD [ARGS..]  run a method, keep nothing (free)
 //!   qwill contract call CONTRACT METHOD [ARGS..] [--pay AMOUNT]
 //!   qwill contract logs CONTRACT [EVENT]  its events, decoded with its ABI
+//!   qwill contract publish CONTRACT [DIR] put its source on the chain (after
+//!                                         checking it rebuilds to the code)
+//!   qwill contract verify CONTRACT [--attest]  rebuild a published source here
 //! ```
 //!
 //! Arguments are encoded from the contract's ABI manifest (the `#[contract]` macro
@@ -44,11 +47,21 @@ usage: qwill contract new NAME [--dir DIR]
        qwill contract read CONTRACT METHOD [ARGS..]
        qwill contract call CONTRACT METHOD [ARGS..] [--pay AMOUNT]
        qwill contract logs CONTRACT [EVENT]
+       qwill contract publish CONTRACT [DIR]
+       qwill contract verify CONTRACT [--source N] [--attest] [--dir DIR]
 
   --name NAME      the wallet that signs (default: default)
   --node URL       the node (default: http://127.0.0.1:7878)
   --network NAME   testnet (default) or mainnet
   --no-wait        do not wait for the transaction to land
+  --attest         verify: sign your result onto the chain (Sources contract)
+  --source N       verify: which published source (default: the newest)
+  --dir DIR        verify: where to unpack and build (default: a temp folder)
+
+publish checks that DIR builds to the deployed code, then stores its source on
+the chain. verify rebuilds it on this computer with the pinned toolchain and
+compares; building runs the crate's own build scripts, so use a container for
+source you don't trust.
 
 CONTRACT is a 0x address. METHOD is a name or an id from the contract's ABI.
 Arguments follow the method's types: u8, u64, bool (true/false), amount
@@ -91,6 +104,10 @@ struct Options {
     pay: u128,
     dir: Option<PathBuf>,
     wait: bool,
+    /// `verify`: which published source (default: the newest).
+    source: Option<u64>,
+    /// `verify`: put the result on the chain.
+    attest: bool,
 }
 
 pub fn run(args: &[String]) -> Result<ExitCode> {
@@ -108,6 +125,8 @@ pub fn run(args: &[String]) -> Result<ExitCode> {
         "read" => read(&options)?,
         "call" => call(&options)?,
         "logs" => logs(&options)?,
+        "publish" => publish(&options)?,
+        "verify" => verify(&options)?,
         other => return Err(format!("unknown contract command `{other}`\n\n{USAGE}").into()),
     }
     Ok(ExitCode::SUCCESS)
@@ -222,6 +241,8 @@ fn parse(args: &[String]) -> Result<Options> {
         pay: 0,
         dir: None,
         wait: true,
+        source: None,
+        attest: false,
     };
     let mut rest = args[1..].iter();
     while let Some(arg) = rest.next() {
@@ -253,6 +274,14 @@ fn parse(args: &[String]) -> Result<Options> {
             "--pay" => options.pay = parse_coins(&value("--pay")?)?,
             "--dir" => options.dir = Some(PathBuf::from(value("--dir")?)),
             "--no-wait" => options.wait = false,
+            "--attest" => options.attest = true,
+            "--source" => {
+                options.source = Some(
+                    value("--source")?
+                        .parse()
+                        .map_err(|_| "--source is a whole number")?,
+                )
+            }
             flag if flag.starts_with("--") => return Err(format!("unknown option `{flag}`").into()),
             _ => options.positional.push(arg.clone()),
         }
@@ -325,6 +354,13 @@ fn build(options: &Options) -> Result<()> {
         .first()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
+    let (elf_path, elf) = build_crate(&dir)?;
+    check_and_describe(&elf_path, &elf)
+}
+
+/// Builds the contract crate in `dir` for the VM, with its pinned toolchain.
+/// Returns where the program is and its bytes.
+fn build_crate(dir: &Path) -> Result<(PathBuf, Vec<u8>)> {
     let manifest = dir.join("Cargo.toml");
     let text = std::fs::read_to_string(&manifest).map_err(|_| {
         format!(
@@ -353,7 +389,7 @@ fn build(options: &Options) -> Result<()> {
     // config picks the target; keep anything from an outer cargo out of it.
     let status = Command::new("cargo")
         .args(["build", "--release"])
-        .current_dir(&dir)
+        .current_dir(dir)
         .env_remove("RUSTUP_TOOLCHAIN")
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("RUSTFLAGS")
@@ -375,7 +411,7 @@ fn build(options: &Options) -> Result<()> {
         .join(&crate_name);
     let elf = std::fs::read(&elf_path)
         .map_err(|_| format!("cargo said yes, but {} is missing", elf_path.display()))?;
-    check_and_describe(&elf_path, &elf)
+    Ok((elf_path, elf))
 }
 
 /// The toolchain contracts are built with (from the template's
@@ -700,6 +736,24 @@ fn call(options: &Options) -> Result<()> {
     if options.pay > 0 {
         value.push((Coin::Native, options.pay));
     }
+    let what = format!(
+        "{}.{}",
+        abi["name"].as_str().unwrap_or("contract"),
+        m["name"].as_str().unwrap_or("?")
+    );
+    send_call(options, contract, input, value, &what)
+}
+
+/// Quotes a call with the node (which runs it, so a call that would fail is
+/// never signed), signs the same body with the wallet, sends it, and waits
+/// for its block unless `--no-wait`.
+fn send_call(
+    options: &Options,
+    contract: Address,
+    input: Vec<u8>,
+    value: Vec<(Coin, u128)>,
+    what: &str,
+) -> Result<()> {
     let mut wallet = load_wallet(&options.name)?;
     let me = account_at(&options.node, &wallet.address.to_string())?;
     same_network(options, &me.network)?;
@@ -746,9 +800,7 @@ fn call(options: &Options) -> Result<()> {
         hex::encode(&tx.encode()).as_bytes(),
     )?;
     println!(
-        "called {}.{} (at most {} {} in fees)",
-        abi["name"].as_str().unwrap_or("contract"),
-        m["name"].as_str().unwrap_or("?"),
+        "called {what} (at most {} {} in fees)",
         show_coins(fee),
         Coin::Native.symbol()
     );
@@ -813,6 +865,273 @@ fn deploy(options: &Options) -> Result<()> {
         wait_for(options, &tx)?;
     }
     Ok(())
+}
+
+// ── publish and verify ──────────────────────────────────────────────────
+
+/// The files of a contract crate that a rebuild needs: everything in `dir`
+/// except `target/` and hidden files (but `.cargo/config.toml`, which picks
+/// the VM target). Paths are `/`-separated and relative to `dir`.
+fn crate_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
+    fn walk(root: &Path, here: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
+        let mut entries: Vec<_> = std::fs::read_dir(here)
+            .map_err(|e| format!("could not read {}: {e}", here.display()))?
+            .collect::<std::io::Result<_>>()
+            .map_err(|e| format!("could not read {}: {e}", here.display()))?;
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|_| "a file outside the crate")?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            if kind.is_symlink() {
+                return Err(format!("{relative} is a link; publish real files only").into());
+            }
+            if kind.is_dir() {
+                if name == "target" || (name.starts_with('.') && name != ".cargo") {
+                    continue;
+                }
+                walk(root, &path, out)?;
+                continue;
+            }
+            // Hidden files stay out (an .env, say), and so does everything in
+            // .cargo but its config: that folder can hold credentials.
+            let in_cargo = relative.starts_with(".cargo/");
+            if (in_cargo && relative != ".cargo/config.toml")
+                || (!in_cargo && name.starts_with('.'))
+            {
+                continue;
+            }
+            let bytes = std::fs::read(&path).map_err(|e| format!("{relative}: {e}"))?;
+            if std::str::from_utf8(&bytes).is_err() {
+                return Err(format!(
+                    "{relative} is not text; a source bundle holds text files only"
+                )
+                .into());
+            }
+            out.push((relative, bytes));
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out)?;
+    for needed in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        ".cargo/config.toml",
+    ] {
+        if !out.iter().any(|(path, _)| path == needed) {
+            return Err(format!(
+                "{} has no {needed}; a rebuild needs it to give the same bytes",
+                dir.display()
+            )
+            .into());
+        }
+    }
+    Ok(out)
+}
+
+/// Refuses a crate whose Cargo.toml points at a path outside it (like the
+/// SDK in a checkout): nobody rebuilding the bundle elsewhere would have it.
+fn outside_paths(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<()> {
+    let root = dir
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    for (name, text) in files.iter().filter(|(n, _)| n.ends_with("Cargo.toml")) {
+        let text = String::from_utf8_lossy(text);
+        let base = root
+            .join(name)
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or(root.clone());
+        for line in text.lines() {
+            let Some(at) = line.find("path") else {
+                continue;
+            };
+            let rest = line[at + 4..].trim_start();
+            let Some(rest) = rest.strip_prefix('=') else {
+                continue;
+            };
+            let Some(value) = rest
+                .trim_start()
+                .strip_prefix('"')
+                .and_then(|r| r.split('"').next())
+            else {
+                continue;
+            };
+            let target = base.join(value);
+            let inside = target
+                .canonicalize()
+                .map(|t| t.starts_with(&root))
+                .unwrap_or(false);
+            if !inside {
+                return Err(format!(
+                    "{name} uses a dependency by path ({value}), outside the crate: a rebuild \
+                     elsewhere would not find it. Depend on it by git and commit instead, e.g.\n  \
+                     qwill-sdk = {{ git = \"https://github.com/psyferdev/qwill\", rev = \"<commit>\" }}\n\
+                     then run `cargo update`, `qwill contract build`, deploy that build, and publish."
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `qwill contract publish CONTRACT [DIR]`: puts DIR's source on the chain
+/// for CONTRACT, after checking that it builds to the very code deployed.
+fn publish(options: &Options) -> Result<()> {
+    let contract = contract_param(options)?;
+    let dir = options
+        .positional
+        .get(1)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let (info, _) = describe(options, contract)?;
+    let deployed = info["code"].as_str().unwrap_or_default().to_string();
+    let files = crate_files(&dir)?;
+    outside_paths(&dir, &files)?;
+    let bundle = qwill_contracts::encode_bundle(&files).map_err(|e| {
+        format!(
+            "these files can't be a bundle ({e}): at most {} KiB of text, {} files, plain relative paths",
+            qwill_contracts::MAX_SOURCE_BUNDLE / 1024,
+            qwill_contracts::MAX_SOURCE_FILES
+        )
+    })?;
+    println!("building {} to check it first…", dir.display());
+    let (_, elf) = build_crate(&dir)?;
+    let built = hex::encode(&program_code_hash(&elf));
+    if built.trim_start_matches("0x") != deployed.trim_start_matches("0x") {
+        return Err(format!(
+            "this source builds to code {built}, but the contract runs {deployed}: not \
+             publishing it, since nobody could reproduce the contract from it"
+        )
+        .into());
+    }
+    println!(
+        "it builds to the deployed code; publishing these {} files ({} bytes), for anyone to read:",
+        files.len(),
+        bundle.len()
+    );
+    for (path, contents) in &files {
+        println!("  {path} ({} bytes)", contents.len());
+    }
+    let input = Writer::new()
+        .byte(qwill_contracts::sources_method::PUBLISH)
+        .address(contract)
+        .bytes(&bundle)
+        .finish();
+    send_call(
+        options,
+        qwill_chain::sources_address(),
+        input,
+        Vec::new(),
+        "Sources.publish",
+    )?;
+    println!("anyone can check it now: qwill contract verify {contract}");
+    Ok(())
+}
+
+/// `qwill contract verify CONTRACT [--source N] [--attest] [--dir DIR]`:
+/// rebuilds a published source here and compares it with the code it was
+/// published for; with `--attest`, says so on the chain.
+fn verify(options: &Options) -> Result<()> {
+    let contract = contract_param(options)?;
+    let path = match options.source {
+        Some(n) => format!("/api/explorer/source?address={contract}&n={n}"),
+        None => format!("/api/explorer/source?address={contract}"),
+    };
+    let text = ask_ok(&options.node, "GET", &path, &[])?;
+    let answer: Json =
+        serde_json::from_str(&text).map_err(|e| format!("the node's answer: {e}"))?;
+    let Some(shown) = answer["shown"].as_u64() else {
+        return Err(format!(
+            "nobody has published a source for {contract}; its author can, with \
+             `qwill contract publish {contract} DIR`"
+        )
+        .into());
+    };
+    let source = answer["sources"]
+        .as_array()
+        .and_then(|list| list.iter().find(|s| s["n"].as_u64() == Some(shown)))
+        .ok_or("the node's answer lists no such source")?;
+    let id = source["id"].as_u64().ok_or("the source has no id")?;
+    let published_for = source["code"].as_str().unwrap_or_default().to_string();
+    let bundle = hex::decode(
+        answer["bundle"]
+            .as_str()
+            .unwrap_or_default()
+            .trim_start_matches("0x"),
+    )
+    .map_err(|_| "the node sent a bundle that is not hex")?;
+    let files = qwill_contracts::decode_bundle(&bundle)
+        .map_err(|e| format!("the published bundle does not read back ({e})"))?;
+
+    let dir = options
+        .dir
+        .clone()
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("qwill-verify-{contract}-{id}")));
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)
+            .map_err(|e| format!("could not clear {}: {e}", dir.display()))?;
+    }
+    for (name, contents) in &files {
+        // `decode_bundle` allows only plain relative paths, so these stay in `dir`.
+        let path = dir.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("could not make {}: {e}", parent.display()))?;
+        }
+        std::fs::write(&path, contents)
+            .map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    }
+    println!(
+        "source {shown} for {contract}: {} files, in {}",
+        files.len(),
+        dir.display()
+    );
+    println!(
+        "note: building runs this crate's build scripts and macros on this computer; \
+         if you don't trust the source, run this in a container"
+    );
+    let (_, elf) = build_crate(&dir)?;
+    let built = program_code_hash(&elf);
+    let built_hex = hex::encode(&built);
+    let matches = built_hex.trim_start_matches("0x") == published_for.trim_start_matches("0x");
+    if matches {
+        println!("✓ it rebuilds to the code it was published for ({built_hex})");
+        if source["current"].as_bool() == Some(false) {
+            println!("  (the contract no longer runs that code)");
+        }
+    } else {
+        println!("✗ it builds to {built_hex}, not {published_for}");
+    }
+    if options.attest {
+        let input = Writer::new()
+            .byte(qwill_contracts::sources_method::ATTEST)
+            .number(id)
+            .bytes(&built)
+            .finish();
+        send_call(
+            options,
+            qwill_chain::sources_address(),
+            input,
+            Vec::new(),
+            "Sources.attest",
+        )?;
+    } else {
+        println!("add --attest to put your result on the chain");
+    }
+    if matches {
+        Ok(())
+    } else {
+        Err("the source does not rebuild to the code".into())
+    }
 }
 
 fn same_network(options: &Options, network: &str) -> Result<()> {

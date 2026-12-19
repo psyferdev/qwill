@@ -1788,6 +1788,150 @@ impl Node {
     }
 }
 
+// ── Published sources ───────────────────────────────────────────────────
+impl Node {
+    /// A read-only call to the Sources contract.
+    fn ask_sources(&self, input: &[u8]) -> Result<Vec<u8>, String> {
+        let chain = self.net.chain();
+        let ran = chain
+            .contracts
+            .dry_run(
+                qwill_chain::sources_address(),
+                Address::ZERO,
+                chain.next_slot(),
+                20_000_000,
+                input,
+            )
+            .map_err(|e| e.to_string())?;
+        ran.result.map_err(|e| e.to_string())
+    }
+
+    /// `GET /api/explorer/source?address=0x…&n=N`: the sources published
+    /// for a contract, newest first, with who rebuilt each and what they got;
+    /// and source `n` (default: the newest) in full: its files and its bundle
+    /// (hex, what `qwill contract verify` rebuilds from).
+    fn explorer_source(&self, request: &Request) -> Reply {
+        use qwill_contracts::{sources_method as m, Reader, Writer};
+        let contract = self.account_address(need(request, "address")?)?;
+        let chain = self.net.chain();
+        let deployed = chain.contracts.code_of(contract);
+        let count = Reader::new(
+            &self.ask_sources(&Writer::new().byte(m::COUNT_FOR).address(contract).finish())?,
+        )
+        .number()
+        .map_err(|e| e.to_string())?;
+        let mut sources = Vec::new();
+        let mut ids = Vec::new();
+        for n in (0..count).rev().take(20) {
+            let id_bytes = self.ask_sources(
+                &Writer::new()
+                    .byte(m::SOURCE_OF)
+                    .address(contract)
+                    .number(n)
+                    .finish(),
+            )?;
+            let id = u64::from_be_bytes(id_bytes.try_into().map_err(|_| "a bad source id")?);
+            let info = self.ask_sources(&Writer::new().byte(m::INFO).number(id).finish())?;
+            let mut r = Reader::new(&info);
+            let read = |r: &mut Reader| -> Result<_, qwill_contracts::Error> {
+                let (_contract, publisher) = (r.address()?, r.address()?);
+                let code = r.bytes()?.to_vec();
+                Ok((
+                    publisher,
+                    code,
+                    r.number()?,
+                    r.number()?,
+                    r.number()?,
+                    r.number()?,
+                    r.number()?,
+                ))
+            };
+            let (publisher, code, slot, size, matches, mismatches, attestations) =
+                read(&mut r).map_err(|e: qwill_contracts::Error| e.to_string())?;
+            let mut attesters = Vec::new();
+            for i in 0..attestations.min(50) {
+                let a = self.ask_sources(
+                    &Writer::new()
+                        .byte(m::ATTESTATION)
+                        .number(id)
+                        .number(i)
+                        .finish(),
+                )?;
+                let mut r = Reader::new(&a);
+                let (who, built, at) = (
+                    r.address().map_err(|e| e.to_string())?,
+                    r.bytes().map_err(|e| e.to_string())?.to_vec(),
+                    r.number().map_err(|e| e.to_string())?,
+                );
+                attesters.push(
+                    Obj::new()
+                        .raw("account", &self.party(who))
+                        .str("built", &hex(&built))
+                        .flag("matches", built == code)
+                        .num("slot", at)
+                        .finish(),
+                );
+            }
+            ids.push((n, id));
+            sources.push(
+                Obj::new()
+                    .num("n", n)
+                    .num("id", id)
+                    .raw("publisher", &self.party(publisher))
+                    .str("code", &hex(&code))
+                    .flag(
+                        "current",
+                        deployed.as_ref().map(|d| &d[..]) == Some(&code[..]),
+                    )
+                    .num("slot", slot)
+                    .num("size", size)
+                    .num("matches", matches)
+                    .num("mismatches", mismatches)
+                    .raw("attestations", &array(attesters))
+                    .finish(),
+            );
+        }
+        let mut out = Obj::new()
+            .flag("ok", true)
+            .raw("contract", &self.party(contract))
+            .raw(
+                "deployed",
+                &deployed.map_or("null".to_string(), |d| format!("\"{}\"", hex(&d))),
+            )
+            .flag("program", chain.contracts.is_program(contract))
+            .num("count", count)
+            .raw("sources", &array(sources));
+        // One source in full.
+        let wanted = match request.param("n") {
+            Some(n) => Some(n.parse::<u64>().map_err(|_| bad("n"))?),
+            None => count.checked_sub(1),
+        };
+        if let Some(n) = wanted {
+            let id = ids
+                .iter()
+                .find(|(k, _)| *k == n)
+                .map(|(_, id)| *id)
+                .ok_or("no source with that number")?;
+            let bundle = self.ask_sources(&Writer::new().byte(m::BUNDLE).number(id).finish())?;
+            let bundle = Reader::new(&bundle)
+                .bytes()
+                .map_err(|e| e.to_string())?
+                .to_vec();
+            let files = qwill_contracts::decode_bundle(&bundle).map_err(|e| e.to_string())?;
+            out = out.num("shown", n).str("bundle", &hex(&bundle)).raw(
+                "files",
+                &array(files.iter().map(|(path, text)| {
+                    Obj::new()
+                        .str("path", path)
+                        .str("text", &String::from_utf8_lossy(text))
+                        .finish()
+                })),
+            );
+        }
+        Ok(out.finish())
+    }
+}
+
 fn need<'a>(request: &'a Request, key: &str) -> Result<&'a str, String> {
     request.param(key).ok_or_else(|| format!("missing `{key}`"))
 }
@@ -1819,6 +1963,7 @@ pub fn handle(node: &Node, request: &Request) -> Option<Reply> {
         "/api/explorer/epochs" => node.explorer_epochs(request),
         "/api/explorer/series" => node.explorer_series(request),
         "/api/explorer/internal" => node.explorer_internal(request),
+        "/api/explorer/source" => node.explorer_source(request),
         "/api/explorer/fees" => node.explorer_fees(request),
         "/api/explorer/pending" => node.explorer_pending(request),
         _ => return None,

@@ -145,6 +145,8 @@ mod managed_token;
 mod media;
 mod pausable;
 #[cfg(not(guest))] // built into the node; never compiled for the VM
+mod sources;
+#[cfg(not(guest))] // built into the node; never compiled for the VM
 mod spaces;
 #[cfg(not(guest))] // built into the node; never compiled for the VM
 mod streams;
@@ -179,6 +181,11 @@ pub use media::{
     GAS_PER_KIB as MEDIA_GAS_PER_KIB, IPFS_BLOCK, MAX_FILE_BYTES as MAX_MEDIA_FILE_BYTES,
 };
 pub use pausable::Pausable;
+#[cfg(not(guest))]
+pub use sources::{
+    decode_bundle, encode_bundle, method as sources_method, SourceInfo, Sources,
+    MAX_BUNDLE as MAX_SOURCE_BUNDLE, MAX_FILES as MAX_SOURCE_FILES, MAX_PATH as MAX_SOURCE_PATH,
+};
 #[cfg(not(guest))]
 pub use spaces::{
     file as space_file, method as space_method, SpaceInfo, Spaces, CHUNK as SPACE_CHUNK,

@@ -9,6 +9,7 @@ import { group, coins, money, COIN, short, ago, when, percent, plural, KINDS } f
 import { contractPanel, describeInput, logsTable, contractInfo } from "./contract.js";
 import { holdingsOf, transfersOf, tokenAmount } from "./chain.js";
 import { eventsList, callsTree, internalOf } from "./traces.js";
+import { sourcePanel, sourceBadge } from "./sources.js";
 
 const SLOT_MS_FALLBACK = 4000;
 
@@ -445,7 +446,11 @@ export async function address(who, q = new URLSearchParams()) {
     ),
     section(null, facts(rows)),
   ];
-  if (a.kind === "contract") parts.push(await contractPanel(addr));
+  if (a.kind === "contract") {
+    parts.push(await contractPanel(addr));
+    const source = await sourcePanel(addr);
+    if (source) parts.push(source);
+  }
   const holdings = holdingsOf(a.tokens);
   if (holdings) parts.push(holdings);
   // Transactions, token transfers and internal calls, one tab at a time (as on Etherscan).
@@ -492,6 +497,9 @@ export async function contracts() {
   const described = await Promise.all(
     list.map((s) => api.get(`/api/contract?address=${s.address}`).catch(() => null)),
   );
+  const sources = await Promise.all(
+    list.map((s) => (s.runs === "riscv" ? api.get(`/api/explorer/source?address=${s.address}`).catch(() => null) : null)),
+  );
   const rows = list.map((s, i) => {
     const d = described[i];
     const methods = d?.abi?.methods?.length;
@@ -499,6 +507,7 @@ export async function contracts() {
       party(d?.contract || { address: s.address }),
       h("span", {}, d?.abi?.name || h("span", { class: "muted" }, "no ABI")),
       h("span", { class: "kind" }, s.runs === "riscv" ? "RISC-V" : "Built in"),
+      s.runs === "riscv" ? sourceBadge(sources[i]) ?? h("span", { class: "muted" }, "not published") : h("span", { class: "muted" }, "in Qwill"),
       h("span", { class: "num" }, methods ? group(methods) : "—"),
       h("span", { class: "num" }, group(s.entries)),
       h("span", { class: "num muted" }, d ? coins(d.balance) : ""),
@@ -510,7 +519,7 @@ export async function contracts() {
       "div",
       {},
       head("Contracts", h("p", { class: "muted" }, "Smart contracts on Qwill. Built-in contracts run in the node; RISC-V contracts were deployed by people.")),
-      section(null, table(["Contract", "Interface", "Runs as", "Methods", "Stored values", `Holds (${COIN.symbol})`], rows, "No contracts yet.")),
+      section(null, table(["Contract", "Interface", "Runs as", "Source", "Methods", "Stored values", `Holds (${COIN.symbol})`], rows, "No contracts yet.")),
     ),
   };
 }

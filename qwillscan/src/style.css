@@ -299,3 +299,10 @@ tbody tr:hover td { background: color-mix(in srgb, var(--panel) 70%, transparent
 /* Internal calls: indented by depth */
 .call-depth { display: inline-block; padding-left: calc(var(--depth, 0) * 1.1rem); white-space: nowrap; }
 .event .facts { margin-top: 0.3rem; }
+
+/* Published source */
+.source { margin-top: 1rem; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; }
+.source-files { display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0.5rem; background: var(--raised); border-bottom: 1px solid var(--line); }
+.source-file { font: 0.82rem var(--mono); color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: var(--r); padding: 0.25rem 0.5rem; cursor: pointer; }
+.source-file[aria-selected="true"] { color: var(--text); background: var(--panel); border-color: var(--line); }
+.source-text { margin: 0; padding: 1rem; max-height: 36rem; overflow: auto; font: 0.82rem/1.55 var(--mono); background: var(--bg); white-space: pre; tab-size: 4; }

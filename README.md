@@ -22,6 +22,9 @@ once with `cargo install --path crates/qwill` and type `qwill <command>`.
 | `qwill validator new\|show`      | make a validator's keys and its announcement   | (no cargo equivalent)               |
 | `qwill genesis check FILE`       | check a genesis file without starting a chain  | (no cargo equivalent)               |
 | `qwill runtime info\|propose\|approve` | see the on-chain runtime and vote on upgrades | (no cargo equivalent)          |
+| `qwill contract new\|build\|deploy\|call\|…` | write, build, deploy and use contracts (`--help` for all) | (no cargo equivalent) |
+| `qwill contract publish CONTRACT [DIR]` | put a contract's source on the chain, after checking it rebuilds to the deployed code | (no cargo equivalent) |
+| `qwill contract verify CONTRACT [--attest]` | rebuild a published source here; `--attest` records the result on chain | (no cargo equivalent) |
 
 `qwill devnet` is the quickest way to see everything working: validators vote
 with one-time keys, rotate them on-chain, run a demo token contract, and are paid
@@ -70,6 +73,21 @@ also has dev notes at the top of its files (see *Layout*).
 
 `qwillscan/` is the block explorer: a static site that reads any public node
 (`cd qwillscan && node build.mjs` writes `qwillscan/dist`; see its README).
+It covers blocks, transactions (with their events and internal calls),
+accounts, tokens (with a create-a-token page for the built-in `Tokens`
+factory), validators, epochs, skipped slots, charts, a fee tracker, pending
+transactions, and contracts with their published source.
+
+**Verified contracts.** The chain never builds anything. `qwill contract
+publish` stores a contract's source in the built-in `Sources` contract (only
+after a local rebuild gives the deployed code hash); anyone can then run
+`qwill contract verify CONTRACT --attest` to rebuild it on their own machine
+with the pinned toolchain and record what their build hashed to. The explorer
+shows the source and who reproduced it. A Rust build runs the crate's build
+scripts and macros, so rebuild sources you don't trust in a container. A
+published crate must depend on things others can fetch: a crates.io version,
+or a git dependency pinned to a commit (`qwill contract new` points at the
+local SDK; `publish` says how to switch).
 
 ## Showcase
 
