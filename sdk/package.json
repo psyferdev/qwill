@@ -1,0 +1,39 @@
+{
+  "name": "@qwill/sdk",
+  "version": "0.1.0",
+  "description": "Qwill from JavaScript: post-quantum (ML-DSA) keys and signing, transactions, contract calls and a JSON-RPC client.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/types/sdk/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/sdk/src/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --format=esm --target=es2022 --platform=neutral --external:@noble/* --outfile=dist/index.js && tsc -p tsconfig.build.json && node scripts/fix-types.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.4.0",
+    "@noble/post-quantum": "^0.7.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.12",
+    "typescript": "^5.6.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/psyferdev/qwill",
+    "directory": "sdk"
+  }
+}

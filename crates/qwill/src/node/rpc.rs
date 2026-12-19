@@ -15,6 +15,7 @@
 //! | `eth_gasPrice`, `eth_maxPriorityFeePerGas`, `eth_feeHistory` | |
 //! | `eth_sendRawTransaction` | a signed **Qwill** transaction (not RLP) |
 //! | `eth_syncing`, `eth_accounts`, `eth_mining`, `web3_clientVersion`, `net_listening`, `net_peerCount` | |
+//! | `qwill_chainInfo` | network and genesis id: what a Qwill signer needs |
 //!
 //! Dev notes:
 //! - **Block numbers are slots.** A skipped slot has no block, so
@@ -97,6 +98,16 @@ fn dispatch(
     client: Option<std::net::IpAddr>,
 ) -> Answer {
     match method {
+        "qwill_chainInfo" => {
+            let id = node.net.chain().chain_id();
+            Ok(json!({
+                "network": id.network.name(),
+                "genesis": data(&id.genesis),
+                "chainId": chain_id(node),
+                "decimals": 6,
+                "weiPerUnit": quantity(WEI_PER_UNIT),
+            }))
+        }
         "web3_clientVersion" => Ok(json!(format!("qwill/{}", env!("CARGO_PKG_VERSION")))),
         "eth_chainId" => Ok(json!(quantity(chain_id(node).into()))),
         "net_version" => Ok(json!(chain_id(node).to_string())),

@@ -119,6 +119,8 @@ Supported: `eth_chainId` (7177 mainnet, 71770 testnet), `eth_blockNumber`, `eth_
 - No EVM, no RLP, no secp256k1: `eth_getCode` returns a RISC-V ELF (`0xfe` for built-ins), `eth_call`'s `data` is a Qwill call input, and `eth_sendRawTransaction` takes a signed Qwill transaction. Only `Log` events appear in logs.
 - On a public node, `eth_call` and `eth_estimateGas` share the per-visitor simulation budget.
 
+To sign and send from JavaScript, use the SDK in `sdk/` (`@qwill/sdk`): `QwillWallet.fromSeed(seed, new QwillClient(url)).transfer(to, '1.5')`, contract calls and deploys, logs, receipts. It signs ML-DSA locally and talks to `/rpc` (`qwill_chainInfo` gives it the network and genesis it signs for).
+
 ## Docs and the explorer
 
 `docs/decisions/` holds the design records: why execution is RV64IM with a

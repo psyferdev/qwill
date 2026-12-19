@@ -3,3 +3,4 @@ node_modules/
 snap/dist/
 site/node_modules/
 site/dist/
+sdk/dist/
