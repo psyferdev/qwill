@@ -68,8 +68,9 @@ pub use block::{vote_message, Block, Vote};
 pub use chain::Chain;
 pub use chain::{block_gas, tx_gas};
 pub use contracts::{
-    contract_message, media_address, spaces_address, streams_address, Deployed, NativeEntry,
-    Registry, World, CONTRACT_MESSAGE_DOMAIN,
+    contract_message, media_address, spaces_address, streams_address, token_code_hash,
+    tokens_address, Deployed, NativeEntry, Registry, World, CONTRACT_MESSAGE_DOMAIN, TOKEN_ABI,
+    TOKEN_CODE_NAME,
 };
 pub use devnet::{
     Config, Devnet, DEMO_GAS, FAUCET_AMOUNT, FAUCET_COOLDOWN_SLOTS, FAUCET_FEE_ALLOWANCE,

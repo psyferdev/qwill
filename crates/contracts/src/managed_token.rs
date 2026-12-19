@@ -30,7 +30,7 @@ use crate::error::{Error, Result};
 use crate::pausable::Pausable;
 #[allow(unused_imports)]
 use crate::prelude::*;
-use crate::token::Token;
+use crate::token::{Metadata, Token};
 use crate::types::{Address, Amount, Role};
 
 // ── Settings ────────────────────────────────────────────────────────────
@@ -74,6 +74,12 @@ pub mod method {
     pub const BALANCE_OF: u8 = 9;
     pub const ALLOWANCE: u8 = 10;
     pub const PAUSED: u8 = 11;
+    pub const NAME: u8 = 12;
+    pub const SYMBOL: u8 = 13;
+    pub const DECIMALS: u8 = 14;
+    /// Setup with the token's own name, symbol and decimals (what the
+    /// `Tokens` factory uses); `DEPLOY` keeps the constants above.
+    pub const DEPLOY_WITH_METADATA: u8 = 15;
 }
 
 pub struct ManagedToken;
@@ -96,6 +102,26 @@ impl ManagedToken {
     }
 
     // ── Everyone ────────────────────────────────────────────────────────
+    /// `deploy`, with the token's own name, symbol and decimals in storage.
+    pub fn deploy_with_metadata(
+        ctx: &mut Context,
+        admin: Address,
+        initial_supply: Amount,
+        metadata: &Metadata,
+    ) -> Result<()> {
+        Token::set_metadata_unchecked(ctx, metadata)?;
+        Self::deploy(ctx, admin, initial_supply)
+    }
+
+    /// The stored metadata, or this contract's constants.
+    pub fn metadata(ctx: &Context) -> Result<Metadata> {
+        Ok(Token::metadata(ctx)?.unwrap_or_else(|| Metadata {
+            name: NAME.as_bytes().to_vec(),
+            symbol: SYMBOL.as_bytes().to_vec(),
+            decimals: DECIMALS,
+        }))
+    }
+
     pub fn transfer(ctx: &mut Context, to: Address, amount: Amount) -> Result<()> {
         Pausable::when_not_paused(ctx)?;
         Token::transfer(ctx, to, amount)
@@ -213,6 +239,30 @@ impl ManagedToken {
             method::PAUSED => {
                 args.end()?;
                 Writer::new().byte(Pausable::paused(ctx)?.into()).finish()
+            }
+            method::NAME => {
+                args.end()?;
+                Writer::new().bytes(&Self::metadata(ctx)?.name).finish()
+            }
+            method::SYMBOL => {
+                args.end()?;
+                Writer::new().bytes(&Self::metadata(ctx)?.symbol).finish()
+            }
+            method::DECIMALS => {
+                args.end()?;
+                Writer::new().byte(Self::metadata(ctx)?.decimals).finish()
+            }
+            method::DEPLOY_WITH_METADATA => {
+                let (admin, supply) = (args.address()?, args.amount()?);
+                let (name, symbol, decimals) = (args.bytes()?, args.bytes()?, args.byte()?);
+                args.end()?;
+                let metadata = Metadata {
+                    name: name.to_vec(),
+                    symbol: symbol.to_vec(),
+                    decimals,
+                };
+                Self::deploy_with_metadata(ctx, admin, supply, &metadata)?;
+                nothing()
             }
             _ => return Err(Error::BadInput),
         })

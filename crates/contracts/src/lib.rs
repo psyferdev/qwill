@@ -149,6 +149,8 @@ mod spaces;
 #[cfg(not(guest))] // built into the node; never compiled for the VM
 mod streams;
 mod token;
+#[cfg(not(guest))] // built into the node; never compiled for the VM
+mod tokens;
 mod types;
 
 // Two builds of the same crate. Native: run a contract directly against a
@@ -189,7 +191,12 @@ pub use streams::{
     method as stream_method, Post, Profile, Streams, MAX_BIO, MAX_DISPLAY, MAX_LINK, MAX_MEDIA,
     MAX_NAME_LEN as MAX_ACCOUNT_NAME_LEN, MAX_POST, MIN_NAME_LEN as MIN_ACCOUNT_NAME_LEN,
 };
-pub use token::Token;
+pub use token::{
+    Metadata as TokenMetadata, Token, MAX_DECIMALS as MAX_TOKEN_DECIMALS,
+    MAX_NAME_LEN as MAX_TOKEN_NAME_LEN, MAX_SYMBOL_LEN as MAX_TOKEN_SYMBOL_LEN,
+};
+#[cfg(not(guest))]
+pub use tokens::{method as tokens_method, Made as MadeToken, Tokens};
 pub use types::{Address, Amount, Role, ADDRESS_LEN, MAX_ROLE_LEN, MAX_VALUE_LEN};
 #[cfg(not(guest))]
 pub use world::{

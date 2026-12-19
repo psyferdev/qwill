@@ -225,6 +225,9 @@ fn full_script(twin: &mut Twin) {
     twin.call("balance carol", bob(), &balance_of(carol()));
     twin.call("allowance", bob(), &allowance(bob(), carol()));
     twin.call("paused?", bob(), &bare(method::PAUSED));
+    twin.call("name (constant)", bob(), &bare(method::NAME));
+    twin.call("symbol (constant)", bob(), &bare(method::SYMBOL));
+    twin.call("decimals (constant)", bob(), &bare(method::DECIMALS));
 
     // Bad call data
     twin.call("empty", bob(), &[]);
@@ -246,6 +249,52 @@ fn vm_and_native_agree_on_a_full_script() {
     // The script really did something (guards against a test that compares
     // two empty states).
     assert!(twin.native.len() > 3, "script left almost no state");
+}
+
+fn deploy_with_metadata(name: &[u8], symbol: &[u8], decimals: u8) -> Vec<u8> {
+    call_data(method::DEPLOY_WITH_METADATA)
+        .address(admin())
+        .amount(1_000)
+        .bytes(name)
+        .bytes(symbol)
+        .byte(decimals)
+        .finish()
+}
+
+#[test]
+fn vm_and_native_agree_on_stored_metadata() {
+    let Some(program) = program() else { return };
+    let mut twin = Twin::new(program);
+    twin.call(
+        "bad symbol",
+        admin(),
+        &deploy_with_metadata(b"Moon", b"M-N", 6),
+    );
+    twin.call(
+        "too many decimals",
+        admin(),
+        &deploy_with_metadata(b"Moon", b"MOON", 25),
+    );
+    let made = twin.call(
+        "deploy",
+        admin(),
+        &deploy_with_metadata(b"Moon Coin", b"MOON", 6),
+    );
+    assert!(made.result.is_ok());
+    twin.call(
+        "deploy again",
+        admin(),
+        &deploy_with_metadata(b"Other", b"OTH", 0),
+    );
+    let name = twin.call("name", bob(), &bare(method::NAME));
+    assert_eq!(
+        name.result.unwrap(),
+        Writer::new().bytes(b"Moon Coin").finish()
+    );
+    twin.call("symbol", bob(), &bare(method::SYMBOL));
+    let decimals = twin.call("decimals", bob(), &bare(method::DECIMALS));
+    assert_eq!(decimals.result.unwrap(), vec![6]);
+    twin.call("transfer", admin(), &transfer(bob(), 10));
 }
 
 #[test]
