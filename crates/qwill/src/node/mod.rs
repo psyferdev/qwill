@@ -39,6 +39,7 @@ mod contract_api;
 mod json;
 mod media;
 pub use media::Settings as MediaSettings;
+mod rpc;
 mod snapshots;
 mod spaces;
 mod state;
@@ -442,6 +443,13 @@ fn route(stream: &mut TcpStream, shared: &Shared, request: &Request) -> std::io:
             ),
             None => stopped(stream),
         },
+        ("POST", "/rpc") => {
+            let (body, client) = (request.body.clone(), request.client);
+            match shared.ask(move |node| rpc::handle(node, &body, client)) {
+                Some(answer) => http::respond(stream, 200, json, answer.as_bytes()),
+                None => stopped(stream),
+            }
+        }
         ("POST", "/api/media/upload") => media::upload(stream, &shared.media, request, |cid| {
             shared.ask(move |node| media::known(node, &cid))
         }),

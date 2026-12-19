@@ -665,6 +665,24 @@ impl Registry {
         self.contracts.get(&contract).map(|s| s.code_hash)
     }
 
+    /// The ELF a program contract runs (`None` for a built-in or no contract).
+    pub fn program_elf(&self, contract: Address) -> Option<&[u8]> {
+        let hash = self.contracts.get(&contract)?.code_hash;
+        match self.codes.get(&hash)? {
+            Code::Program(program) => Some(program.elf()),
+            Code::Native(_) => None,
+        }
+    }
+
+    /// One value in a contract's storage.
+    pub fn stored(&self, contract: Address, key: &[u8]) -> Option<&[u8]> {
+        self.contracts
+            .get(&contract)?
+            .state
+            .get(key)
+            .map(Vec::as_slice)
+    }
+
     /// Whether code with this hash is on the chain.
     pub fn has_code(&self, code: &Hash) -> bool {
         self.codes.contains_key(code)

@@ -315,7 +315,11 @@ fn finish(
         let wallet = (origin.starts_with("chrome-extension://")
             || origin.starts_with("moz-extension://"))
             && (method == "GET" || WALLET_POSTS.contains(&path.as_str()));
-        if allowed {
+        // JSON-RPC is for any page (a dapp, an explorer elsewhere): it only
+        // reads, and takes transactions already signed. No cookies or
+        // sign-ins exist that another site could ride on.
+        let rpc = path == "/rpc" && (method == "POST" || method == "OPTIONS");
+        if allowed || rpc {
             cors = Some(origin.clone());
         } else if !space_read && !local && !own && !wallet {
             return Err(Refused::Forbidden("requests from other sites are refused"));

@@ -1460,3 +1460,99 @@ fn a_node_saves_snapshots_and_starts_from_them() {
     drop(node);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// One JSON-RPC call: the answer's body.
+fn rpc(node: &Node, body: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", node.port)).unwrap();
+    write!(
+        stream,
+        "POST /rpc HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        node.port,
+        body.len()
+    )
+    .unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).unwrap();
+    raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string()
+}
+
+#[test]
+fn ethereum_json_rpc_reads_the_chain() {
+    let node = start(&[]);
+    wait_for(&node, "a few blocks", |s| {
+        s.matches("\"result\":\"final\"").count() >= 3
+    });
+    let chain_id = rpc(&node, r#"{"jsonrpc":"2.0","id":1,"method":"eth_chainId"}"#);
+    assert!(chain_id.contains(r#""result":"0x1185a""#), "{chain_id}");
+    let number = rpc(
+        &node,
+        r#"{"jsonrpc":"2.0","id":2,"method":"eth_blockNumber"}"#,
+    );
+    assert!(number.contains(r#""result":"0x"#), "{number}");
+    let block = rpc(
+        &node,
+        r#"{"jsonrpc":"2.0","id":3,"method":"eth_getBlockByNumber","params":["latest",true]}"#,
+    );
+    for field in [
+        "\"hash\":\"0x",
+        "\"parentHash\"",
+        "\"stateRoot\"",
+        "\"transactions\":[",
+    ] {
+        assert!(block.contains(field), "{field} in {block}");
+    }
+    // A transaction and its receipt, by the id the explorer gives.
+    let (_, txs) = get(&node, "/api/explorer/txs?limit=1");
+    let id = first(&txs, "id");
+    let tx = rpc(
+        &node,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"eth_getTransactionByHash","params":["{id}"]}}"#
+        ),
+    );
+    assert!(tx.contains(&format!(r#""hash":"{id}""#)), "{tx}");
+    let receipt = rpc(
+        &node,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":5,"method":"eth_getTransactionReceipt","params":["{id}"]}}"#
+        ),
+    );
+    assert!(receipt.contains(r#""status":"0x1""#), "{receipt}");
+    // Balances look like wei: 10^12 per QWL unit.
+    let (_, account) = get(&node, "/api/account?address=alice");
+    let alice = first(&account, "address");
+    let balance = rpc(
+        &node,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":6,"method":"eth_getBalance","params":["{alice}","latest"]}}"#
+        ),
+    );
+    let hex = balance
+        .split("\"result\":\"0x")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    assert_eq!(
+        u128::from_str_radix(hex, 16).unwrap() % 1_000_000_000_000,
+        0
+    );
+    // Old state is not kept; unknown methods and bad JSON say so; batches work.
+    let old = rpc(
+        &node,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":7,"method":"eth_getBalance","params":["{alice}","0x0"]}}"#
+        ),
+    );
+    assert!(old.contains("only the current state"), "{old}");
+    let batch = rpc(
+        &node,
+        r#"[{"jsonrpc":"2.0","id":8,"method":"eth_syncing"},{"jsonrpc":"2.0","id":9,"method":"eth_nope"}]"#,
+    );
+    assert!(
+        batch.contains(r#""result":false"#) && batch.contains("-32601"),
+        "{batch}"
+    );
+    assert!(rpc(&node, "{nope").contains("-32700"));
+}

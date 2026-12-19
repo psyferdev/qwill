@@ -98,6 +98,27 @@ Nodes learn each other's addresses from the first one (peer exchange), so one `-
 
 How it agrees (`crates/net/src/engine.rs`): each slot's leader proposes on the last final block, validators check it (place, state root, time) and vote, and a quorum makes it final on every node that sees the votes. A block carries the votes that made its parent final (`last_commit`), and the parent's slot is paid to exactly those voters, so every node reaches the same state whichever quorum it saw first. A vote key signs once per slot, so a slot has one round: a validator that voted for a block not yet final votes for nothing that skips it for 4 slots, which is safe as long as votes reach everyone within that time. Not yet in `qwill node`: the HTTP API and explorer (`qwill devnet --serve` has them) and snapshots.
 
+## Ethereum JSON-RPC
+
+A serving node answers Ethereum-style JSON-RPC at `POST /rpc`, from any site, so viem, ethers, cast and indexers can read the chain:
+
+```js
+import { createPublicClient, http, defineChain } from 'viem'
+const qwill = defineChain({ id: 71770, name: 'Qwill testnet',
+  nativeCurrency: { name: 'Qwill', symbol: 'QWL', decimals: 18 },
+  rpcUrls: { default: { http: ['https://YOUR-NODE/rpc'] } } })
+const client = createPublicClient({ chain: qwill, transport: http() })
+await client.getBlock({ includeTransactions: true })
+```
+
+Supported: `eth_chainId` (7177 mainnet, 71770 testnet), `eth_blockNumber`, `eth_getBlockByNumber`/`ByHash`, transaction counts, `eth_getTransactionByHash`, `eth_getTransactionReceipt`, `eth_getBalance`, `eth_getTransactionCount`, `eth_getCode`, `eth_getStorageAt`, `eth_call`, `eth_estimateGas`, `eth_getLogs`, `eth_gasPrice`, `eth_maxPriorityFeePerGas`, `eth_feeHistory`, `eth_sendRawTransaction`, and the usual `net_`/`web3_` calls. Batches work. Where it differs (`crates/qwill/src/node/rpc.rs`):
+
+- Block numbers are slots; a skipped slot has no block (`null`). Every block is final.
+- Amounts are shown ×10¹² so wallets, which assume 18 decimals, display QWL correctly (QWL has 6).
+- State is current only: an older block number in `eth_getBalance` and friends is refused (`qwill proof` proves current values).
+- No EVM, no RLP, no secp256k1: `eth_getCode` returns a RISC-V ELF (`0xfe` for built-ins), `eth_call`'s `data` is a Qwill call input, and `eth_sendRawTransaction` takes a signed Qwill transaction. Only `Log` events appear in logs.
+- On a public node, `eth_call` and `eth_estimateGas` share the per-visitor simulation budget.
+
 ## Docs and the explorer
 
 `docs/decisions/` holds the design records: why execution is RV64IM with a

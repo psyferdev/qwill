@@ -75,7 +75,7 @@ pub struct Totals {
 }
 
 pub struct Explorer {
-    index: Index,
+    pub(super) index: Index,
     next_seq: u64,
     window: VecDeque<Sample>,
     txs_total: u64,
