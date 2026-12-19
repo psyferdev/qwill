@@ -179,6 +179,7 @@ fn run_block(
         proposer: chain.leader(slot).unwrap(),
         time_ms: chain.head_time_ms() + 4_000,
         state_root: chain.state_root(),
+        last_commit: chain.head_votes().to_vec(),
         txs,
     };
     let id = block.hash();

@@ -143,6 +143,7 @@ fn every_message_reads_back_and_garbage_does_not() {
         proposer: Address([2; 20]),
         time_ms: 1_700_000_000_000,
         state_root: [3; 32],
+        last_commit: Vec::new(),
         txs: Vec::new(),
     };
     let vote = Vote {
@@ -155,6 +156,7 @@ fn every_message_reads_back_and_garbage_does_not() {
         Message::Status {
             next_slot: 10,
             head: [6; 32],
+            listen: "10.0.0.2:7880".into(),
         },
         Message::Proposal(block.clone()),
         Message::Vote(vote.clone()),

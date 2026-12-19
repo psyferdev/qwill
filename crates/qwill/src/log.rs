@@ -282,7 +282,13 @@ impl Log {
             .collect();
         lines.push(format!(
             "{INDENT}{}",
-            self.style.paint(DIM, &format!("pay  {}", pay.join(" · ")))
+            self.style.paint(
+                DIM,
+                &match done.paid_slot {
+                    Some(paid) => format!("pay for slot {paid}  {}", pay.join(" · ")),
+                    None => "pay  nothing yet: a slot is paid by the next block".to_string(),
+                }
+            )
         ));
     }
 

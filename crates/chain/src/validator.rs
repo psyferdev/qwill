@@ -397,6 +397,19 @@ impl Validator {
         }
     }
 
+    /// `save` as bytes, for a node that keeps its validator on disk.
+    pub fn to_saved(&self) -> Vec<u8> {
+        self.save(Put::new()).finish()
+    }
+
+    /// `restore` from `to_saved`'s bytes.
+    pub fn from_saved(bytes: &[u8], slot: u64) -> Result<Self> {
+        let mut reader = Reader::new(bytes);
+        let validator = Self::restore(&mut reader, slot)?;
+        reader.finish("saved validator (extra bytes at the end)")?;
+        Ok(validator)
+    }
+
     /// Makes a saved validator again, with its current vote key moved on to
     /// `slot` (every leaf before it erased, as `maintain` does).
     pub(crate) fn restore(reader: &mut Reader, slot: u64) -> Result<Self> {

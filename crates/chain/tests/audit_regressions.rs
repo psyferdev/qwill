@@ -48,6 +48,7 @@ fn run_block(chain: &mut Chain, vs: &mut [Validator], txs: Vec<Tx>) -> qwill_cha
         proposer: chain.leader(slot).unwrap(),
         time_ms: chain.head_time_ms() + 4_000,
         state_root: chain.state_root(),
+        last_commit: chain.head_votes().to_vec(),
         txs,
     };
     let id = block.hash();
@@ -203,8 +204,11 @@ fn qw03_a_broken_runtime_can_still_be_replaced() {
     while chain.next_slot() < at {
         chain.skip_slot();
     }
-    let done = run_block(&mut chain, &mut vs, Vec::new());
+    run_block(&mut chain, &mut vs, Vec::new());
     assert_eq!(chain.runtime().version(), 2, "the broken runtime is live");
+    // The block it took over in was paid by the old runtime before the
+    // switch; the next one is paid by the broken one, which pays nothing.
+    let done = run_block(&mut chain, &mut vs, Vec::new());
     assert!(done.rewards.is_empty(), "it pays nothing: it is broken");
     let transfer = signed(
         &mut vs[0],
@@ -240,6 +244,7 @@ fn qw03_a_broken_runtime_can_still_be_replaced() {
     let upgraded = done.upgraded.expect("version 3 took over");
     assert_eq!(upgraded.hash, runtime_hash(V3));
     assert_eq!(chain.runtime().version(), 3);
+    let done = run_block(&mut chain, &mut vs, Vec::new());
     assert!(!done.rewards.is_empty(), "rewards are paid again");
 }
 

@@ -58,6 +58,66 @@ use qwill_contracts::Address;
 use qwill_vm::Vm;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A final slot whose rewards wait for the next block, which carries the
+/// votes that made it final (`Block::last_commit`).
+///
+/// Nodes on a network finalize a block as soon as they hold a quorum of
+/// votes, and different nodes may hold different quorums. Paying by "the
+/// votes I happened to see" would give each a different state. So a slot is
+/// paid when the next block names its voters: everyone pays the same ones
+/// (as Cosmos does with its `LastCommit`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    pub slot: u64,
+    pub proposer: Address,
+    /// Others' fee-paying transactions it served (for points).
+    pub served: u64,
+    /// Who could vote in that slot.
+    pub validators: Vec<Address>,
+}
+
+impl Pending {
+    /// For the state root and snapshots: 0, or 1 and the fields.
+    pub(crate) fn encode(pending: Option<&Self>) -> Vec<u8> {
+        let Some(p) = pending else {
+            return vec![0];
+        };
+        let mut put = Put::new()
+            .byte(1)
+            .u64(p.slot)
+            .address(p.proposer)
+            .u64(p.served)
+            .u32(p.validators.len() as u32);
+        for who in &p.validators {
+            put = put.address(*who);
+        }
+        put.finish()
+    }
+
+    pub(crate) fn read(reader: &mut Reader) -> Result<Option<Self>> {
+        match reader.byte("pending")? {
+            0 => Ok(None),
+            1 => {
+                let slot = reader.u64("pending slot")?;
+                let proposer = reader.address("pending proposer")?;
+                let served = reader.u64("pending served")?;
+                let count = reader.u32("pending validators")?;
+                let mut validators = Vec::new();
+                for _ in 0..count {
+                    validators.push(reader.address("pending validator")?);
+                }
+                Ok(Some(Self {
+                    slot,
+                    proposer,
+                    served,
+                    validators,
+                }))
+            }
+            _ => Err(Error::Malformed("pending")),
+        }
+    }
+}
+
 pub struct Chain {
     pub ledger: Ledger,
     pub contracts: Registry,
@@ -82,6 +142,12 @@ pub struct Chain {
     upgrades: Upgrades,
     /// The state root as the last slot left it (see `state_root`).
     state_root: Hash,
+    /// The last final slot, until the next block pays it.
+    pending: Option<Pending>,
+    /// The votes that made the head final (the ones counted, in voter
+    /// order): what the next block carries as its `last_commit`. Not part of
+    /// the state root: any quorum of them would do.
+    head_votes: Vec<Vote>,
 }
 
 /// The parts of the chain a writing runtime call may touch, borrowed field by
@@ -186,6 +252,8 @@ impl Chain {
             runtime: Runtime::genesis(),
             upgrades: Upgrades::default(),
             state_root: Hash::default(),
+            pending: None,
+            head_votes: Vec::new(),
         };
         chain.state_root = chain.compute_state_root();
         Ok(chain)
@@ -201,7 +269,12 @@ impl Chain {
             .u64(self.next_slot)
             .raw(&self.head)
             .u64(self.head_time_ms)
-            .raw(&self.state_root);
+            .raw(&self.state_root)
+            .raw(&Pending::encode(self.pending.as_ref()))
+            .u32(self.head_votes.len() as u32);
+        for vote in &self.head_votes {
+            put = put.bytes(&vote.encode());
+        }
         put = self.ledger.snapshot_write(put);
         put = self.seats.snapshot_write(put);
         put = self.votekeys.snapshot_write(put);
@@ -231,6 +304,11 @@ impl Chain {
     pub fn from_snapshot(bytes: &[u8]) -> Result<Self> {
         let mut reader = Reader::new(bytes);
         let info = SnapshotInfo::read(&mut reader)?;
+        let pending = Pending::read(&mut reader)?;
+        let mut head_votes = Vec::new();
+        for _ in 0..reader.u32("number of head votes")? {
+            head_votes.push(Vote::decode(&reader.bytes("head vote")?)?);
+        }
         let ledger = Ledger::snapshot_read(&mut reader)?;
         let seats = Seats::snapshot_read(&mut reader)?;
         let votekeys = VoteKeys::snapshot_read(&mut reader)?;
@@ -275,6 +353,8 @@ impl Chain {
             runtime,
             upgrades,
             state_root: Hash::default(),
+            pending,
+            head_votes,
         };
         chain.state_root = chain.compute_state_root();
         if chain.state_root != info.state_root {
@@ -325,6 +405,7 @@ impl Chain {
                 self.ledger.issued().to_be_bytes().to_vec(),
             ),
             (b"next_slot".to_vec(), self.next_slot.to_be_bytes().to_vec()),
+            (b"pending".to_vec(), Pending::encode(self.pending.as_ref())),
         ];
         let runtime = vec![
             (b"hash".to_vec(), self.runtime.hash().to_vec()),
@@ -696,8 +777,23 @@ impl Chain {
     /// Makes `block` final if enough valid votes back it, runs its
     /// transactions, and pays the validators. Nothing changes if it fails.
     pub fn finalize(&mut self, block: &Block, votes: &[Vote]) -> Result<Finalized> {
+        self.finalize_checked(block, votes, true)
+    }
+
+    /// `finalize` for a devnet's own blocks, whose parent votes it checked
+    /// itself when it counted them.
+    pub(crate) fn finalize_own(&mut self, block: &Block, votes: &[Vote]) -> Result<Finalized> {
+        self.finalize_checked(block, votes, false)
+    }
+
+    fn finalize_checked(
+        &mut self,
+        block: &Block,
+        votes: &[Vote],
+        verify_last_commit: bool,
+    ) -> Result<Finalized> {
         let slot = block.slot;
-        self.check_place(block)?;
+        self.check_place(block, verify_last_commit)?;
 
         // Count only votes that check out: right block, a validator, once each,
         // and a real signature from that validator's vote key for this slot.
@@ -707,11 +803,121 @@ impl Chain {
         // bad vote.
         let validators = self.validators(slot);
         let block_id = block.hash();
+        let (voters, bad_votes) = self.count_votes(block, &block_id, &validators, votes);
+        let done = self.seal(block, block_id, &validators, voters, bad_votes)?;
+        let mut kept: Vec<Vote> = votes
+            .iter()
+            .filter(|v| v.slot == slot && v.block == block_id && done.voters.contains(&v.voter))
+            .cloned()
+            .collect();
+        kept.sort_by_key(|v| v.voter);
+        kept.dedup_by_key(|v| v.voter);
+        self.head_votes = kept;
+        Ok(done)
+    }
+
+    /// The votes that made the head final, for the next block's
+    /// `last_commit`. After a journal replay they carry no signatures.
+    pub fn head_votes(&self) -> &[Vote] {
+        &self.head_votes
+    }
+
+    // ── Blocks from the network ─────────────────────────────────────────
+    // A networked node only moves its chain when a block is final, and a
+    // slot nobody finalized is skipped only when a later block shows it was
+    // (its slot is past the next one). So every node applies the same skips
+    // at the same place, however late it heard of them.
+
+    /// Runs `f` on the chain as it would be with every slot before `slot`
+    /// skipped, then puts it back.
+    fn with_skips_to<T>(&mut self, slot: u64, f: impl FnOnce(&mut Self) -> T) -> T {
+        if slot <= self.next_slot {
+            return f(self);
+        }
+        let saved = (self.utility.clone(), self.next_slot, self.state_root);
+        while self.next_slot < slot {
+            if let Some(leader) = self.leader(self.next_slot) {
+                self.utility.entry(leader).or_default().missed_turns += 1;
+            }
+            self.next_slot += 1;
+        }
+        self.state_root = self.compute_state_root();
+        let out = f(self);
+        (self.utility, self.next_slot, self.state_root) = saved;
+        out
+    }
+
+    /// The state root a block at `slot` must name: the state as it stands,
+    /// with the slots before it skipped.
+    pub fn state_root_for(&mut self, slot: u64) -> Hash {
+        self.with_skips_to(slot, |chain| chain.state_root)
+    }
+
+    /// What a validator checks before voting for a block from the network:
+    /// it builds on the head, at a slot not filled yet, from that slot's
+    /// leader, naming the right state root once the slots in between are
+    /// skipped. Changes nothing.
+    pub fn check_proposal(&mut self, block: &Block) -> Result<()> {
+        if block.slot < self.next_slot {
+            return Err(Error::WrongSlot {
+                expected: self.next_slot,
+                got: block.slot,
+            });
+        }
+        self.with_skips_to(block.slot, |chain| chain.check_place(block, true))
+    }
+
+    /// Makes a block from the network final, skipping the slots before it
+    /// that nothing filled. Everything is checked first (the block's place
+    /// and a quorum of good votes), so nothing changes if it fails. Returns
+    /// the leaders of the skipped slots, and the block's report.
+    pub fn finalize_after_gap(
+        &mut self,
+        block: &Block,
+        votes: &[Vote],
+    ) -> Result<(Vec<Option<Address>>, Finalized)> {
+        if block.slot < self.next_slot {
+            return Err(Error::WrongSlot {
+                expected: self.next_slot,
+                got: block.slot,
+            });
+        }
+        self.with_skips_to(block.slot, |chain| -> Result<()> {
+            chain.check_place(block, true)?;
+            let validators = chain.validators(block.slot);
+            let (voters, _) = chain.count_votes(block, &block.hash(), &validators, votes);
+            let need = Self::quorum(validators.len());
+            if voters.len() < need {
+                return Err(Error::NoQuorum {
+                    have: voters.len(),
+                    need,
+                });
+            }
+            Ok(())
+        })?;
+        let mut skipped = Vec::new();
+        while self.next_slot < block.slot {
+            skipped.push(self.skip_slot());
+        }
+        let done = self.finalize(block, votes)?;
+        Ok((skipped, done))
+    }
+
+    /// The votes that count for `block` (right slot and block, a validator,
+    /// once each, a good signature), and how many did not.
+    fn count_votes(
+        &self,
+        block: &Block,
+        block_id: &Hash,
+        validators: &[Address],
+        votes: &[Vote],
+    ) -> (BTreeSet<Address>, usize) {
+        let slot = block.slot;
         let mut voters = BTreeSet::new();
         let mut bad_votes = 0;
         for vote in votes {
             let good = vote.slot == slot
-                && vote.block == block_id
+                && vote.block == *block_id
                 && validators.contains(&vote.voter)
                 && !voters.contains(&vote.voter)
                 && self
@@ -719,7 +925,7 @@ impl Chain {
                     .verify_vote(
                         vote.voter,
                         slot,
-                        &vote_message(vote.voter, slot, &block_id),
+                        &vote_message(vote.voter, slot, block_id),
                         &vote.signature,
                     )
                     .is_ok();
@@ -729,7 +935,7 @@ impl Chain {
                 bad_votes += 1;
             }
         }
-        self.seal(block, block_id, &validators, voters, bad_votes)
+        (voters, bad_votes)
     }
 
     /// Finalizes a block whose votes were already checked when it was first
@@ -744,14 +950,26 @@ impl Chain {
         block: &Block,
         voters: &BTreeSet<Address>,
     ) -> Result<Finalized> {
-        self.check_place(block)?;
+        self.check_place(block, false)?;
         let validators = self.validators(block.slot);
         let voters: BTreeSet<Address> = voters
             .iter()
             .copied()
             .filter(|who| validators.contains(who))
             .collect();
-        self.seal(block, block.hash(), &validators, voters, 0)
+        let id = block.hash();
+        let done = self.seal(block, id, &validators, voters, 0)?;
+        self.head_votes = done
+            .voters
+            .iter()
+            .map(|voter| Vote {
+                voter: *voter,
+                slot: block.slot,
+                block: id,
+                signature: Vec::new(),
+            })
+            .collect();
+        Ok(done)
     }
 
     /// The head block's time (milliseconds since 1970; 0 before any block).
@@ -774,9 +992,63 @@ impl Chain {
         Ok(())
     }
 
-    /// The checks that do not depend on votes: the right slot, on top of the
-    /// head, from this slot's leader.
-    fn check_place(&self, block: &Block) -> Result<()> {
+    /// The votes `block` carries for its parent (`last_commit`): for the
+    /// slot waiting to be paid, for the head, from that slot's validators,
+    /// in address order, a quorum of them, each signature good (unless
+    /// `verify` is off: a journal replay, whose votes were checked when it
+    /// was first played). Returns the voters.
+    fn check_last_commit(&self, block: &Block, verify: bool) -> Result<BTreeSet<Address>> {
+        let Some(pending) = &self.pending else {
+            if !block.last_commit.is_empty() {
+                return Err(Error::BadLastCommit(
+                    "votes for a parent with nothing to pay",
+                ));
+            }
+            return Ok(BTreeSet::new());
+        };
+        let mut voters = BTreeSet::new();
+        let mut last: Option<Address> = None;
+        for vote in &block.last_commit {
+            if vote.slot != pending.slot || vote.block != self.head {
+                return Err(Error::BadLastCommit("a vote for another block"));
+            }
+            if !pending.validators.contains(&vote.voter) {
+                return Err(Error::BadLastCommit(
+                    "a vote from outside the validator set",
+                ));
+            }
+            if last.is_some_and(|l| l >= vote.voter) {
+                return Err(Error::BadLastCommit("votes out of order or repeated"));
+            }
+            last = Some(vote.voter);
+            if verify {
+                self.votekeys
+                    .verify_vote(
+                        vote.voter,
+                        vote.slot,
+                        &vote_message(vote.voter, vote.slot, &vote.block),
+                        &vote.signature,
+                    )
+                    .map_err(|_| Error::BadLastCommit("a vote whose signature does not check"))?;
+            }
+            voters.insert(vote.voter);
+        }
+        let need = Self::quorum(pending.validators.len());
+        if voters.len() < need {
+            return Err(Error::BadLastCommit("fewer votes than a quorum"));
+        }
+        Ok(voters)
+    }
+
+    /// The slot whose rewards wait for the next block (see `Pending`).
+    pub fn pending(&self) -> Option<&Pending> {
+        self.pending.as_ref()
+    }
+
+    /// The checks that do not depend on this block's votes: the right slot,
+    /// on top of the head, from this slot's leader, carrying a quorum of
+    /// votes for its parent.
+    fn check_place(&self, block: &Block, verify: bool) -> Result<()> {
         let slot = block.slot;
         if slot != self.next_slot {
             return Err(Error::WrongSlot {
@@ -812,6 +1084,7 @@ impl Chain {
                 got: block.proposer,
             });
         }
+        self.check_last_commit(block, verify)?;
         Ok(())
     }
 
@@ -833,8 +1106,39 @@ impl Chain {
             });
         }
 
-        // Final. A runtime whose epoch has come takes over first, so the
-        // whole block runs under it. Then run the transactions, then pay.
+        // Final. First the parent's slot is paid, now that this block says
+        // who voted for it (see `Pending`).
+        let paid_voters: BTreeSet<Address> =
+            block.last_commit.iter().map(|vote| vote.voter).collect();
+        let (paid_slot, rewards) = match self.pending.take() {
+            Some(pending) => {
+                let absent: Vec<Address> = pending
+                    .validators
+                    .iter()
+                    .copied()
+                    .filter(|who| !paid_voters.contains(who))
+                    .collect();
+                let rewards = self.pay(
+                    pending.slot,
+                    pending.validators.len(),
+                    pending.proposer,
+                    &paid_voters,
+                    pending.served,
+                )?;
+                self.record(
+                    pending.proposer,
+                    &paid_voters,
+                    &absent,
+                    pending.served,
+                    &rewards,
+                );
+                (Some(pending.slot), rewards)
+            }
+            None => (None, Vec::new()),
+        };
+
+        // A runtime whose epoch has come takes over next, so the whole block
+        // runs under it. Then run the transactions.
         self.upgrades.expire(slot);
         let upgraded = self.upgrades.due(slot).map(|runtime| {
             self.runtime = runtime;
@@ -867,8 +1171,12 @@ impl Chain {
             .copied()
             .filter(|who| !voters.contains(who))
             .collect();
-        let rewards = self.pay(slot, validators.len(), block.proposer, &voters, served)?;
-        self.record(block.proposer, &voters, &absent, served, &rewards);
+        self.pending = Some(Pending {
+            slot,
+            proposer: block.proposer,
+            served,
+            validators: validators.to_vec(),
+        });
 
         self.head = block_id;
         self.head_time_ms = block.time_ms;
@@ -889,6 +1197,8 @@ impl Chain {
             gas_used,
             fees,
             rewards,
+            paid_slot,
+            paid_voters: paid_voters.into_iter().collect(),
             released,
             upgraded,
         })

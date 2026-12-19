@@ -557,10 +557,12 @@ impl Index {
         let mut add_reward = self.db.prepare_cached(
             "INSERT OR REPLACE INTO rewards (who, slot, points, amount, fees) VALUES (?1, ?2, ?3, ?4, ?5)",
         )?;
+        // A block pays its parent's slot (`chain::Pending`).
+        let paid_slot = done.paid_slot.unwrap_or(slot);
         for r in &done.rewards {
             add_reward.execute(params![
                 &r.who.0[..],
-                int(slot),
+                int(paid_slot),
                 int(r.points),
                 coins(r.amount),
                 coins(r.fees)

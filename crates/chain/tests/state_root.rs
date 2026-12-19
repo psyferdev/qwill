@@ -49,6 +49,7 @@ fn a_block_naming_another_state_is_refused() {
         proposer: chain.leader(slot).unwrap(),
         time_ms: chain.head_time_ms() + 4_000,
         state_root: [7; 32],
+        last_commit: Vec::new(),
         txs: Vec::new(),
     };
     assert!(matches!(

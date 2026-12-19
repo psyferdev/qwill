@@ -149,8 +149,9 @@ fn coins_created_match_the_slots_that_became_final() {
         .and_then(|rest| rest.split(' ').next())
         .map(units)
         .expect("coins created");
-    // Four validators, so a pool of four seats' pay every final slot.
-    assert_eq!(created, finals * 4 * REWARD_PER_SEAT);
+    // Four validators, so a pool of four seats' pay every final slot but
+    // the last (a slot is paid by the next block).
+    assert_eq!(created, (finals - 1) * 4 * REWARD_PER_SEAT);
 
     // And the table accounts for every coin.
     let earned: u128 = table(&text).iter().map(|row| row.earned).sum();

@@ -60,9 +60,14 @@ fn every_slot_pays_exactly_the_reward_pool() {
     let mut created = 0u128;
     for report in &reports {
         if let SlotResult::Finalized(done) = &report.result {
-            // The pool is the testnet's per-seat reward for each seat in the validator set.
-            let pool = REWARD_PER_SEAT * report.validators as u128;
+            // A block pays its parent's slot (the first pays nothing): the
+            // testnet's per-seat reward for each seat in the set.
             let paid: u128 = done.rewards.iter().map(|r| r.amount).sum();
+            if done.paid_slot.is_none() {
+                assert_eq!(paid, 0);
+                continue;
+            }
+            let pool = REWARD_PER_SEAT * report.validators as u128;
             assert_eq!(paid, pool, "slot {}", report.slot);
             created += pool;
         }
@@ -197,9 +202,10 @@ fn a_chain_without_traffic_still_runs_and_pays() {
         .iter()
         .all(|r| matches!(r.result, SlotResult::Finalized(_))));
     let pool = REWARD_PER_SEAT * config.validators as u128;
+    // Ten final slots, nine paid: the last waits for the next block.
     assert_eq!(
         net.chain().ledger.issued(),
-        10 * pool + genesis_supply(&config)
+        9 * pool + genesis_supply(&config)
     );
     assert_conserved(&net);
 }

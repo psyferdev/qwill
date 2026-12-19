@@ -288,6 +288,9 @@ fn the_rehearsal_pays_the_mainnet_reward_and_creates_only_that() {
         let report = net.step();
         if let SlotResult::Finalized(done) = &report.result {
             let paid: u128 = done.rewards.iter().map(|r| r.amount).sum();
+            if done.paid_slot.is_none() {
+                continue;
+            }
             assert_eq!(
                 paid,
                 MAINNET_REWARD_PER_SEAT * report.validators as u128,

@@ -59,7 +59,13 @@ pub struct Finalized {
     /// Coins (smallest units) the transactions paid, shared among the
     /// validators in `rewards`.
     pub fees: u128,
+    /// What the PARENT's slot (`paid_slot`) earned: a slot is paid when the
+    /// next block names its voters (`chain::Pending`).
     pub rewards: Vec<Reward>,
+    /// The slot `rewards` are for (none for the first block).
+    pub paid_slot: Option<u64>,
+    /// Who the block says voted for its parent, and so was paid for it.
+    pub paid_voters: Vec<Address>,
     /// Seat bonds returned in this slot (seats that just stopped voting).
     pub released: Vec<Released>,
     /// A new runtime that took over at this block, if one did.

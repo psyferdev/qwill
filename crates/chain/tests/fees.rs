@@ -117,13 +117,17 @@ fn coins_held(net: &Devnet) -> u128 {
 }
 
 #[test]
-fn fees_never_create_or_lose_coins_and_the_pool_is_empty_between_blocks() {
+fn fees_never_create_or_lose_coins_and_the_pool_holds_only_the_last_blocks() {
     let mut net = Devnet::new(&busy()).unwrap();
     let mut expected = net.chain().ledger.issued();
+    let mut waiting = 0u128;
     for _ in 0..40 {
         if let SlotResult::Finalized(done) = net.step().result {
             // Only the reward creates coins; fees just move them.
             expected += done.rewards.iter().map(|r| r.amount).sum::<u128>();
+            // A block's fees wait in the pool until the next block pays its
+            // slot.
+            waiting = done.fees;
         }
         let chain = net.chain();
         assert_eq!(chain.ledger.issued(), expected, "supply moved");
@@ -132,7 +136,7 @@ fn fees_never_create_or_lose_coins_and_the_pool_is_empty_between_blocks() {
             expected,
             "coins went missing"
         );
-        assert_eq!(chain.ledger.balance(FEE_POOL), 0);
+        assert_eq!(chain.ledger.balance(FEE_POOL), waiting);
     }
 }
 
@@ -140,6 +144,8 @@ fn fees_never_create_or_lose_coins_and_the_pool_is_empty_between_blocks() {
 fn what_the_transactions_pay_is_what_the_validators_share() {
     let mut net = Devnet::new(&busy()).unwrap();
     let mut seen = 0;
+    // A block shares out its parent's fees (`chain::Pending`).
+    let mut parent_fees = 0u128;
     for _ in 0..40 {
         let report = net.step();
         let SlotResult::Finalized(done) = report.result else {
@@ -149,10 +155,11 @@ fn what_the_transactions_pay_is_what_the_validators_share() {
         let shared: u128 = done.rewards.iter().map(|r| r.fees).sum();
         assert_eq!(done.fees, paid);
         assert_eq!(
-            shared, paid,
-            "slot {}: every fee is shared out",
+            shared, parent_fees,
+            "slot {}: every fee of the parent is shared out",
             report.slot
         );
+        parent_fees = paid;
         seen += paid;
     }
     assert!(seen > 0, "the demo traffic should have paid some fees");
@@ -247,6 +254,7 @@ fn run_block(
         proposer: chain.leader(slot).unwrap(),
         time_ms: chain.head_time_ms() + 4_000,
         state_root: chain.state_root(),
+        last_commit: chain.head_votes().to_vec(),
         txs,
     };
     let id = block.hash();
@@ -332,6 +340,8 @@ fn a_funded_sender_pays_and_the_validators_get_it() {
     let done = run_block(&mut chain, &mut validators, vec![Tx::Signed(signed)]);
     assert!(matches!(done.txs[0].outcome, TxOutcome::Moved));
     assert_eq!(done.fees, FEE_BASE);
+    // The slot is paid by the next block, which names its voters.
+    let done = run_block(&mut chain, &mut validators, vec![]);
     assert_eq!(chain.ledger.balance_of(Coin::Native, to), 3 * FEE_BASE);
     assert_eq!(
         chain.ledger.balance_of(Coin::Native, poor.address),

@@ -1444,7 +1444,7 @@ fn a_node_saves_snapshots_and_starts_from_them() {
     stream.read_to_end(&mut raw).unwrap();
     let body = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
     assert!(raw.starts_with(b"HTTP/1.1 200"));
-    assert!(raw[body..].starts_with(b"qwill-snapshot/1"));
+    assert!(raw[body..].starts_with(qwill_chain::snapshot::MAGIC));
     let (_, before) = get(&node, "/api/explorer/txs?limit=100");
     drop(node);
 

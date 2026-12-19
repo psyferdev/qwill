@@ -54,6 +54,8 @@ pub enum Error {
     NoKeyForSlot { who: Address, slot: u64 },
     #[error("bad vote: {0}")]
     BadVote(String),
+    #[error("bad votes for the parent block: {0}")]
+    BadLastCommit(&'static str),
     #[error("bad snapshot: {0}")]
     BadSnapshot(String),
     #[error("bad evidence: {0}")]

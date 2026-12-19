@@ -21,6 +21,7 @@
 //!   signed already; encryption keeps the links private and makes a peer's
 //!   identity something it has to prove, not claim.
 
+pub mod engine;
 pub mod handshake;
 pub mod identity;
 pub mod message;

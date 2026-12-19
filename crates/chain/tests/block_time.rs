@@ -30,6 +30,7 @@ fn block_at(chain: &Chain, time_ms: u64) -> Block {
         proposer: chain.leader(slot).unwrap(),
         time_ms,
         state_root: chain.state_root(),
+        last_commit: chain.head_votes().to_vec(),
         txs: Vec::new(),
     }
 }

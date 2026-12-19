@@ -181,7 +181,7 @@ pub struct Devnet {
 const WALLET_DOMAIN: &str = "qwill/devnet/wallet/v0";
 
 /// The first bytes of a saved devnet (`Devnet::save`).
-const DEVNET_MAGIC: &[u8; 14] = b"qwill-devnet/1";
+const DEVNET_MAGIC: &[u8; 14] = b"qwill-devnet/2";
 
 /// The seed of a key the devnet holds: from its name alone, or from a secret
 /// and its name (see `Config::secret`).
@@ -919,7 +919,10 @@ impl Devnet {
                         votes.push(vote);
                     }
                 }
-                let result = self.chain.finalize(&block, &votes);
+                // The parent's votes in the block were checked when the
+                // parent was played (and may be unsigned after a replay).
+                let result = self.chain.finalize_own(&block, &votes);
+
                 // The journal keeps the votes the chain COUNTED (they all
                 // verified), not every vote returned: a replay trusts this
                 // mask, so it must reach exactly the same outcome. A slot
@@ -1035,6 +1038,7 @@ impl Devnet {
             // Later than the parent even if this clock is behind it.
             time_ms: now_ms.max(self.chain.head_time_ms() + 1),
             state_root: self.chain.state_root(),
+            last_commit: self.chain.head_votes().to_vec(),
             txs,
         }
     }

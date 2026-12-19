@@ -42,6 +42,8 @@ pub enum Message {
         next_slot: u64,
         /// My head block's id.
         head: Hash,
+        /// Where I take connections (`host:port`), or empty.
+        listen: String,
     },
     Tx(Tx),
     Proposal(Block),
@@ -62,10 +64,15 @@ impl Message {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         match self {
-            Self::Status { next_slot, head } => {
+            Self::Status {
+                next_slot,
+                head,
+                listen,
+            } => {
                 out.push(0);
                 out.extend_from_slice(&next_slot.to_be_bytes());
                 out.extend_from_slice(head);
+                put_bytes(&mut out, listen.as_bytes());
             }
             Self::Tx(tx) => {
                 out.push(1);
@@ -123,6 +130,7 @@ impl Message {
             0 => Self::Status {
                 next_slot: r.u64()?,
                 head: r.array()?,
+                listen: r.address()?,
             },
             1 => return Ok(Self::Tx(Tx::decode(rest).map_err(|_| bad("transaction"))?)),
             2 => {
@@ -158,12 +166,7 @@ impl Message {
                 let mut list = Vec::with_capacity(n);
                 for _ in 0..n {
                     let id = NodeId(r.array()?);
-                    let addr =
-                        String::from_utf8(r.bytes()?.to_vec()).map_err(|_| bad("peer address"))?;
-                    if addr.len() > 255 {
-                        return Err(bad("peer address"));
-                    }
-                    list.push((id, addr));
+                    list.push((id, r.address()?));
                 }
                 Self::Peers(list)
             }
@@ -215,6 +218,15 @@ impl<'a> Cursor<'a> {
         }
         Ok(n)
     }
+    /// A `host:port` (or empty), at most 255 bytes.
+    fn address(&mut self) -> Result<String> {
+        let bytes = self.bytes()?;
+        if bytes.len() > 255 {
+            return Err(bad("address"));
+        }
+        String::from_utf8(bytes.to_vec()).map_err(|_| bad("address"))
+    }
+
     fn bytes(&mut self) -> Result<&'a [u8]> {
         let n = self.u32()? as usize;
         self.take(n)

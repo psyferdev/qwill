@@ -43,6 +43,7 @@ fn next_block(chain: &Chain) -> (Block, [u8; 32]) {
         proposer: chain.leader(slot).unwrap(),
         time_ms: chain.head_time_ms() + 4_000,
         state_root: chain.state_root(),
+        last_commit: chain.head_votes().to_vec(),
         txs: Vec::new(),
     };
     let id = block.hash();

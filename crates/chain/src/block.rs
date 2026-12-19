@@ -34,14 +34,23 @@ pub struct Block {
     /// The chain's state root as the parent left it (`Chain::state_root`):
     /// a validator refuses a block whose root is not its own.
     pub state_root: Hash,
+    /// A quorum of the votes that made the parent final, in voter order:
+    /// the parent's slot is paid to exactly these voters (`chain::Pending`).
+    /// Empty for the first block. The block's id covers the voters, not the
+    /// signatures (a replay of the journal rebuilds the voters alone).
+    pub last_commit: Vec<Vote>,
     pub txs: Vec<Tx>,
 }
 
 impl Block {
-    /// The block as bytes, for the network and for storage: the same fields
-    /// its id hashes, in the same order.
+    /// The block as bytes, for the network and for storage, signatures
+    /// included.
     pub fn encode(&self) -> Vec<u8> {
-        self.fields().finish()
+        let mut put = self.head();
+        for vote in &self.last_commit {
+            put = crate::slashing::write_vote(put, vote);
+        }
+        self.tail(put).finish()
     }
 
     /// Reads exactly what `encode` wrote.
@@ -52,6 +61,14 @@ impl Block {
         let proposer = reader.address("proposer")?;
         let time_ms = reader.u64("block time")?;
         let state_root = reader.take_array::<32>("state root")?;
+        let votes = reader.u32("number of parent votes")? as usize;
+        if votes > crate::settings::MAX_SEATS {
+            return Err(Error::BlockTooBig("too many parent votes"));
+        }
+        let mut last_commit = Vec::with_capacity(votes);
+        for _ in 0..votes {
+            last_commit.push(crate::slashing::read_vote(&mut reader)?);
+        }
         let count = reader.u32("number of transactions")? as usize;
         if count > crate::settings::MAX_TXS_PER_BLOCK {
             return Err(Error::BlockTooBig("too many transactions"));
@@ -67,23 +84,32 @@ impl Block {
             proposer,
             time_ms,
             state_root,
+            last_commit,
             txs,
         })
     }
 
-    /// The block's id.
+    /// The block's id: every field, the parent's voters by address.
     pub fn hash(&self) -> Hash {
-        shake(BLOCK_DOMAIN, &[&self.fields().finish()])
+        let mut put = self.head();
+        for vote in &self.last_commit {
+            put = put.address(vote.voter);
+        }
+        shake(BLOCK_DOMAIN, &[&self.tail(put).finish()])
     }
 
-    fn fields(&self) -> Put {
-        let mut put = Put::new()
+    fn head(&self) -> Put {
+        Put::new()
             .u64(self.slot)
             .raw(&self.parent)
             .address(self.proposer)
             .u64(self.time_ms)
             .raw(&self.state_root)
-            .u32(self.txs.len() as u32);
+            .u32(self.last_commit.len() as u32)
+    }
+
+    fn tail(&self, mut put: Put) -> Put {
+        put = put.u32(self.txs.len() as u32);
         for tx in &self.txs {
             put = put.bytes(&tx.encode());
         }
