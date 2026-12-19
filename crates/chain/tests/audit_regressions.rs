@@ -47,6 +47,7 @@ fn run_block(chain: &mut Chain, vs: &mut [Validator], txs: Vec<Tx>) -> qwill_cha
         parent: chain.head(),
         proposer: chain.leader(slot).unwrap(),
         time_ms: chain.head_time_ms() + 4_000,
+        state_root: chain.state_root(),
         txs,
     };
     let id = block.hash();

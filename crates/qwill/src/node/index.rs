@@ -42,6 +42,7 @@ CREATE TABLE blocks (
     proposer    BLOB NOT NULL,
     time_ms     INTEGER NOT NULL,
     seen_ms     INTEGER NOT NULL,
+    state_root  BLOB NOT NULL,
     validators  INTEGER NOT NULL,
     quorum      INTEGER NOT NULL,
     bad_votes   INTEGER NOT NULL,
@@ -156,6 +157,8 @@ pub struct BlockRec {
     pub fees: u128,
     pub rewards: Vec<Reward>,
     pub released: Vec<(Address, u128)>,
+    /// The chain's state root before this block (the block names it).
+    pub state_root: Hash,
 }
 
 pub struct TxRec {
@@ -416,8 +419,8 @@ impl Index {
         self.db
             .prepare_cached(
                 "INSERT INTO blocks (slot, hash, parent, proposer, time_ms, seen_ms, validators,
-                 quorum, bad_votes, first_seq, tx_count, gas, fees, minted, extra)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                 quorum, bad_votes, first_seq, tx_count, gas, fees, minted, extra, state_root)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             )?
             .execute(params![
                 int(slot),
@@ -435,6 +438,7 @@ impl Index {
                 coins(done.fees),
                 coins(minted),
                 encode_extra(done),
+                &done.state_root[..],
             ])?;
         let mut add_reward = self.db.prepare_cached(
             "INSERT OR REPLACE INTO rewards (who, slot, points, amount, fees) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1228,13 +1232,14 @@ impl Index {
 }
 
 const BLOCK_COLUMNS: &str = "SELECT slot, hash, parent, proposer, time_ms, seen_ms, validators,
-    quorum, bad_votes, first_seq, tx_count, gas, fees, minted, extra FROM blocks";
+    quorum, bad_votes, first_seq, tx_count, gas, fees, minted, extra, state_root FROM blocks";
 
 fn block_row(r: &rusqlite::Row) -> Sql<BlockRec> {
     let hash: Vec<u8> = r.get(1)?;
     let parent: Vec<u8> = r.get(2)?;
     let proposer: Vec<u8> = r.get(3)?;
     let extra: Vec<u8> = r.get(14)?;
+    let state_root: Vec<u8> = r.get(15)?;
     let (voters, absent, rewards, released) = decode_extra(&extra).unwrap_or_default();
     Ok(BlockRec {
         slot: r.get::<_, i64>(0)? as u64,
@@ -1254,6 +1259,7 @@ fn block_row(r: &rusqlite::Row) -> Sql<BlockRec> {
         absent,
         rewards,
         released,
+        state_root: state_root.try_into().unwrap_or([0; 32]),
     })
 }
 

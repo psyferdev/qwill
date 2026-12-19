@@ -61,6 +61,8 @@ pub enum Error {
     #[error("the validator set is full ({0} seats)")]
     SetFull(usize),
 
+    #[error("the block names a state root this chain does not have")]
+    WrongStateRoot,
     #[error("block time {got} ms must be after its parent's ({parent} ms)")]
     TimeNotAfterParent { got: u64, parent: u64 },
     #[error(

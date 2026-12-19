@@ -341,6 +341,7 @@ export async function block({ slot, hash }) {
           ["Time", `${when((b.time_ms ?? b.seen_ms))} (${ago((b.time_ms ?? b.seen_ms))})`],
           ["Hash", copyable(b.hash)],
           ["Parent", h("a", { class: "mono wrap", href: `/block/${b.parent}` }, b.parent)],
+          ["State root", b.state_root ? h("span", { title: "The chain's state before this block: every balance, seat and contract, as one hash. Validators refuse a block that names another." }, copyable(b.state_root)) : null],
           ["Proposer", party(b.proposer, { full: true })],
           ["Votes", `${b.voters} of ${b.validators} (quorum ${b.quorum})${b.bad_votes ? `, ${b.bad_votes} bad` : ""}`],
           ["Absent", b.absent_list?.length ? h("span", { class: "list" }, b.absent_list.map((p) => party(p))) : null],
@@ -421,6 +422,7 @@ export async function address(who, q = new URLSearchParams()) {
   const rows = [
     ["Address", copyable(addr)],
     ["Balance", money(a.balance)],
+    ["Check it yourself", h("span", { title: "Proves the balance against a block's state root, on your computer" }, copyable(`qwill proof ${addr}`))],
     ["Transactions sent", group(a.nonce)],
   ];
   if (a.seat) {

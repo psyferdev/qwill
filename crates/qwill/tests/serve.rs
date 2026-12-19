@@ -932,6 +932,17 @@ fn the_explorer_follows_tokens_validators_and_epochs() {
     let (status, _) = get(&node, "/api/explorer/series?bucket=week");
     assert_eq!(status, 400);
 
+    // A state proof: alice's balance, tied to the root the next block names.
+    let (status, proof) = get(&node, "/api/proof?key=alice");
+    assert_eq!(status, 200, "{proof}");
+    assert!(proof.contains("\"checks\":true"), "{proof}");
+    assert!(proof.contains("\"balance\":\""), "{proof}");
+    let (status, absent) = get(&node, &format!("/api/proof?key=0x{}", "42".repeat(20)));
+    assert_eq!(status, 200);
+    assert!(absent.contains("\"value\":null"), "{absent}");
+    let (status, _) = get(&node, "/api/proof?section=nope&key=alice");
+    assert_eq!(status, 400);
+
     // Fees: the fixed schedule and what was paid.
     let (_, fees) = get(&node, "/api/explorer/fees");
     assert!(fees.contains("\"base\":\"1000\""), "{fees}");

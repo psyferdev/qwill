@@ -24,6 +24,7 @@ mod hex;
 mod home;
 mod log;
 mod node;
+mod proof;
 mod rotate;
 mod sign;
 mod validator;
@@ -60,6 +61,9 @@ qwill: short names for the long commands
                                see the chain's runtime and vote on upgrades;
                                more: qwill runtime --help
 
+  qwill proof ACCOUNT            what an account holds, proven against the
+                               chain's state root; more: qwill proof --help
+
 Keys live in $QWILL_HOME (default ~/.qwill).
 ";
 
@@ -81,6 +85,7 @@ fn main() -> ExitCode {
         "runtime" => contract::run_runtime(rest),
         "validator" => validator::run(rest),
         "genesis" => genesis::run(rest),
+        "proof" => proof::run(rest),
         "help" | "--help" | "-h" => {
             print!("{HELP}");
             Ok(ExitCode::SUCCESS)

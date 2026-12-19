@@ -751,6 +751,43 @@ pub struct Upgrades {
 }
 
 impl Upgrades {
+    /// State-root leaves: the open proposal, every activation, and every
+    /// proposer cooling off.
+    pub(crate) fn state_leaves(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let mut out = Vec::new();
+        if let Some(p) = &self.open {
+            let mut v = p.runtime.hash().to_vec();
+            v.extend_from_slice(&p.runtime.version().to_be_bytes());
+            v.extend_from_slice(&p.proposer.0);
+            v.extend_from_slice(&p.proposed_at.to_be_bytes());
+            match p.activates_at {
+                Some(at) => {
+                    v.push(1);
+                    v.extend_from_slice(&at.to_be_bytes());
+                }
+                None => v.push(0),
+            }
+            for who in &p.approvals {
+                v.extend_from_slice(&who.0);
+            }
+            out.push((b"open".to_vec(), v));
+        }
+        for (i, a) in self.history.iter().enumerate() {
+            let mut v = a.slot.to_be_bytes().to_vec();
+            v.extend_from_slice(&a.hash);
+            v.extend_from_slice(&a.version.to_be_bytes());
+            out.push(([&b"past/"[..], &(i as u64).to_be_bytes()].concat(), v));
+        }
+        for (who, until) in &self.cooling {
+            out.push((
+                [&b"rest/"[..], &who.0].concat(),
+                until.to_be_bytes().to_vec(),
+            ));
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
     pub fn open(&self) -> Option<&Proposal> {
         self.open.as_ref()
     }

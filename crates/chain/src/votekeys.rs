@@ -65,6 +65,22 @@ pub struct Accepted {
 }
 
 impl VoteKeys {
+    /// State-root leaves: one per account, keyed by address: its announcement
+    /// number (4), then each key it holds as first slot (8) and public key.
+    pub(crate) fn state_leaves(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        self.accounts
+            .iter()
+            .map(|(who, entry)| {
+                let mut v = entry.seq.to_be_bytes().to_vec();
+                for live in &entry.keys {
+                    v.extend_from_slice(&live.first_slot.to_be_bytes());
+                    v.extend_from_slice(&live.key.to_bytes());
+                }
+                (who.0.to_vec(), v)
+            })
+            .collect()
+    }
+
     /// Checks an announcement against the rules without changing anything.
     /// `now` is the slot of the block that carries it.
     pub fn check(&self, chain: ChainId, now: u64, bytes: &[u8]) -> Result<Verified> {

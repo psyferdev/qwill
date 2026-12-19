@@ -29,6 +29,7 @@ fn block_at(chain: &Chain, time_ms: u64) -> Block {
         parent: chain.head(),
         proposer: chain.leader(slot).unwrap(),
         time_ms,
+        state_root: chain.state_root(),
         txs: Vec::new(),
     }
 }

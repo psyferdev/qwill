@@ -721,6 +721,7 @@ impl Node {
             .num("slot", rec.slot)
             .str("hash", &hex(&rec.hash))
             .str("parent", &hex(&rec.parent))
+            .str("state_root", &hex(&rec.state_root))
             .raw("proposer", &self.party(rec.proposer))
             .num("time_ms", rec.time_ms)
             .num("seen_ms", rec.seen_ms)
@@ -1932,6 +1933,72 @@ impl Node {
     }
 }
 
+// ── State proofs ────────────────────────────────────────────────────────
+impl Node {
+    /// `GET /api/proof?section=ledger&key=0x…|name&storage=0x…`: what a key
+    /// holds in the chain's state, with the proof that ties it to the state
+    /// root (`Chain::prove`). The root is the state as the last slot left
+    /// it: the next block, at `slot`, names it, so anyone can check the proof
+    /// against that block once it is final (`qwill proof` does).
+    /// `section` defaults to `ledger`. A key is hex (`0x…`), or for an
+    /// address an account name; `storage` (a contract's storage key, hex)
+    /// needs `section=contracts`.
+    fn state_proof(&self, request: &Request) -> Reply {
+        let section = request.param("section").unwrap_or("ledger");
+        let key_text = need(request, "key")?;
+        let key = if let Some(hex_text) = key_text.strip_prefix("0x").filter(|h| h.len() != 40) {
+            crate::hex::decode(hex_text).map_err(|_| bad("key"))?
+        } else {
+            self.account_address(key_text)?.0.to_vec()
+        };
+        let storage = match request.param("storage") {
+            Some(s) if !s.is_empty() => {
+                Some(crate::hex::decode(s.trim_start_matches("0x")).map_err(|_| bad("storage"))?)
+            }
+            _ => None,
+        };
+        let chain = self.net.chain();
+        let proof = chain
+            .prove(section, &key, storage.as_deref())
+            .ok_or("no such section (or, with storage, no such contract)")?;
+        let root = chain.state_root();
+        let mut out = Obj::new()
+            .flag("ok", true)
+            .str("root", &hex(&root))
+            .num("slot", chain.next_slot())
+            .str("head", &hex(&chain.head()))
+            .str("section", section)
+            .str("key", &hex(&key))
+            .raw(
+                "value",
+                &proof
+                    .value
+                    .as_ref()
+                    .map_or("null".to_string(), |v| format!("\"{}\"", hex(v))),
+            )
+            .flag("checks", qwill_chain::verify_state_proof(&root, &proof))
+            .str("proof", &hex(&proof.encode()));
+        if let Some(s) = &proof.storage {
+            out = out.raw(
+                "stored",
+                &s.value
+                    .as_ref()
+                    .map_or("null".to_string(), |v| format!("\"{}\"", hex(v))),
+            );
+        }
+        if section == "ledger" {
+            if let Some(v) = proof.value.as_ref().filter(|v| v.len() == 24) {
+                let balance = u128::from_be_bytes(v[..16].try_into().unwrap_or_default());
+                let nonce = u64::from_be_bytes(v[16..].try_into().unwrap_or_default());
+                out = out.big("balance", balance).num("nonce", nonce);
+            } else {
+                out = out.big("balance", 0).num("nonce", 0);
+            }
+        }
+        Ok(out.finish())
+    }
+}
+
 fn need<'a>(request: &'a Request, key: &str) -> Result<&'a str, String> {
     request.param(key).ok_or_else(|| format!("missing `{key}`"))
 }
@@ -1964,6 +2031,7 @@ pub fn handle(node: &Node, request: &Request) -> Option<Reply> {
         "/api/explorer/series" => node.explorer_series(request),
         "/api/explorer/internal" => node.explorer_internal(request),
         "/api/explorer/source" => node.explorer_source(request),
+        "/api/proof" => node.state_proof(request),
         "/api/explorer/fees" => node.explorer_fees(request),
         "/api/explorer/pending" => node.explorer_pending(request),
         _ => return None,

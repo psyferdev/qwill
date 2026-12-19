@@ -79,6 +79,29 @@ pub struct Seat {
 }
 
 impl Seats {
+    /// State-root leaves: one per seat, keyed by address: bond (16), first
+    /// voting slot (8), then 1 and the leaving slot (8), or 0.
+    pub(crate) fn state_leaves(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let mut out = vec![(
+            b"~unbond_epochs".to_vec(),
+            self.unbond_epochs.to_be_bytes().to_vec(),
+        )];
+        out.extend(self.seats.iter().map(|(who, seat)| {
+            let mut v = seat.bond.to_be_bytes().to_vec();
+            v.extend_from_slice(&seat.joins_at.to_be_bytes());
+            match seat.leaves_at {
+                Some(at) => {
+                    v.push(1);
+                    v.extend_from_slice(&at.to_be_bytes());
+                }
+                None => v.push(0),
+            }
+            (who.0.to_vec(), v)
+        }));
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
     /// Epochs a bond stays locked after its seat stops voting.
     pub fn unbond_epochs(&self) -> u64 {
         self.unbond_epochs

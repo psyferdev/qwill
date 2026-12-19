@@ -79,6 +79,23 @@ struct Account {
 }
 
 impl Ledger {
+    /// State-root leaves (see `state.rs`): one per account with coins or a
+    /// used transaction number, keyed by address, as balance (16 bytes) then
+    /// nonce (8), big-endian. An all-zero account is left out, so whether one
+    /// is stored or not never changes the root.
+    pub(crate) fn state_leaves(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        self.accounts
+            .iter()
+            .filter(|(_, a)| **a != Account::default())
+            .map(|(who, a)| {
+                (
+                    who.0.to_vec(),
+                    [&a.balance.to_be_bytes()[..], &a.nonce.to_be_bytes()].concat(),
+                )
+            })
+            .collect()
+    }
+
     /// Coins held by `who` (not counting any locked in a seat bond).
     pub fn balance(&self, who: Address) -> u128 {
         self.accounts.get(&who).map_or(0, |a| a.balance)

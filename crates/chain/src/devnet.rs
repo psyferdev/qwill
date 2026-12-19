@@ -898,6 +898,7 @@ impl Devnet {
             proposer,
             // Later than the parent even if this clock is behind it.
             time_ms: now_ms.max(self.chain.head_time_ms() + 1),
+            state_root: self.chain.state_root(),
             txs,
         }
     }

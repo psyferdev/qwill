@@ -49,6 +49,7 @@ mod genesis;
 mod hash;
 pub mod journal;
 mod ledger;
+pub mod merkle;
 mod network;
 mod report;
 mod rewards;
@@ -65,8 +66,8 @@ pub use address::{
 };
 pub use announce::{build as build_announcement, verify as verify_announcement, Verified};
 pub use block::{vote_message, Block, Vote};
-pub use chain::Chain;
 pub use chain::{block_gas, tx_gas};
+pub use chain::{verify_state_proof, Chain, StateProof, StorageProof};
 pub use contracts::{
     contract_message, media_address, sources_address, spaces_address, streams_address,
     token_code_hash, tokens_address, Deployed, NativeEntry, Registry, World,

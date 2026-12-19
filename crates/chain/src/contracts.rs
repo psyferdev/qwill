@@ -166,6 +166,8 @@ pub struct Registry {
     /// The chain this registry belongs to, for contract-message signatures.
     /// `None` outside a chain, where `ctx.verify` is unsupported.
     chain: Option<ChainId>,
+    /// Each contract's root (`contract_root`), kept until its storage changes.
+    roots: std::cell::RefCell<BTreeMap<Address, Hash>>,
     /// The call frames of the last call or deploy run (`take_last_calls`).
     /// For explorers; nothing on the chain reads it.
     last_calls: std::cell::RefCell<Vec<qwill_contracts::Frame>>,
@@ -312,6 +314,71 @@ impl Registry {
         registry.set_native_abi(native_code_hash(MEDIA_NAME), MEDIA_ABI);
         registry.set_native_abi(native_code_hash(SOURCES_NAME), SOURCES_ABI);
         Ok(registry)
+    }
+
+    /// One contract's root: its code hash and its storage's Merkle root,
+    /// `node_hash(code, storage)`. Kept until a write touches the contract.
+    pub fn contract_root(&self, contract: Address) -> Option<Hash> {
+        if let Some(root) = self.roots.borrow().get(&contract) {
+            return Some(*root);
+        }
+        let c = self.contracts.get(&contract)?;
+        let root = crate::merkle::node_hash(&c.code_hash, &Self::storage_root(&c.state));
+        self.roots.borrow_mut().insert(contract, root);
+        Some(root)
+    }
+
+    fn storage_leaves(state: &State) -> Vec<(Vec<u8>, Vec<u8>)> {
+        state
+            .entries()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    fn storage_root(state: &State) -> Hash {
+        crate::merkle::root(&Self::storage_leaves(state))
+    }
+
+    /// State-root leaves for the code on the chain: its hash, and 0 for code
+    /// built into the node or 1 for a RISC-V program (whose bytes the hash
+    /// covers).
+    pub(crate) fn code_leaves(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        self.codes
+            .iter()
+            .map(|(hash, code)| {
+                let kind = match code {
+                    Code::Native(_) => 0,
+                    Code::Program(_) => 1,
+                };
+                (hash.to_vec(), vec![kind])
+            })
+            .collect()
+    }
+
+    /// State-root leaves for the contracts: address → `contract_root`.
+    pub(crate) fn contract_leaves(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        self.contracts
+            .keys()
+            .map(|a| {
+                (
+                    a.0.to_vec(),
+                    self.contract_root(*a).unwrap_or_default().to_vec(),
+                )
+            })
+            .collect()
+    }
+
+    /// A contract's code hash, storage root, and the proof of what `key`
+    /// holds in its storage.
+    pub fn prove_storage(
+        &self,
+        contract: Address,
+        key: &[u8],
+    ) -> Option<(Hash, Hash, Option<Vec<u8>>, crate::merkle::Proof)> {
+        let c = self.contracts.get(&contract)?;
+        let leaves = Self::storage_leaves(&c.state);
+        let (value, proof) = crate::merkle::prove(&leaves, key);
+        Some((c.code_hash, crate::merkle::root(&leaves), value, proof))
     }
 
     /// The call frames of the last call or deploy this registry ran, leaving
@@ -687,6 +754,15 @@ impl Registry {
     /// Writes a finished, successful transaction's journal: new contracts, then
     /// storage, then balances.
     pub fn apply(&mut self, changes: Changes, ledger: Option<&mut Ledger>) {
+        {
+            let mut roots = self.roots.borrow_mut();
+            for (address, _) in &changes.created {
+                roots.remove(address);
+            }
+            for address in changes.storage.keys() {
+                roots.remove(address);
+            }
+        }
         for (address, code_hash) in changes.created {
             self.contracts.insert(
                 address,

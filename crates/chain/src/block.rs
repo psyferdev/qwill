@@ -30,6 +30,9 @@ pub struct Block {
     /// clock. Always later than the parent's; validators refuse to vote for a
     /// time more than `MAX_CLOCK_DRIFT_MS` ahead of their own clock.
     pub time_ms: u64,
+    /// The chain's state root as the parent left it (`Chain::state_root`):
+    /// a validator refuses a block whose root is not its own.
+    pub state_root: Hash,
     pub txs: Vec<Tx>,
 }
 
@@ -41,6 +44,7 @@ impl Block {
             .raw(&self.parent)
             .address(self.proposer)
             .u64(self.time_ms)
+            .raw(&self.state_root)
             .u32(self.txs.len() as u32);
         for tx in &self.txs {
             put = put.bytes(&tx.encode());

@@ -76,6 +76,8 @@ pub struct Chain {
     runtime: Runtime,
     /// The vote on replacing it.
     upgrades: Upgrades,
+    /// The state root as the last slot left it (see `state_root`).
+    state_root: Hash,
 }
 
 /// The parts of the chain a writing runtime call may touch, borrowed field by
@@ -164,7 +166,7 @@ impl Chain {
         }
         let mut contracts = Registry::with_built_ins()?;
         contracts.set_chain(ChainId::new(genesis.network, genesis.id()));
-        Ok(Self {
+        let mut chain = Self {
             ledger,
             contracts,
             votekeys,
@@ -179,6 +181,144 @@ impl Chain {
             utility: BTreeMap::new(),
             runtime: Runtime::genesis(),
             upgrades: Upgrades::default(),
+            state_root: Hash::default(),
+        };
+        chain.state_root = chain.compute_state_root();
+        Ok(chain)
+    }
+
+    // ── The state root ──────────────────────────────────────────────────
+    /// The root of everything the chain holds, as the last slot left it: what
+    /// the next block must name (`Block::state_root`). See `state_sections`.
+    pub fn state_root(&self) -> Hash {
+        self.state_root
+    }
+
+    /// Every part of the chain's state, as named sections of sorted leaves.
+    /// The state root is the Merkle root (`merkle.rs`) over the sections'
+    /// own roots, keyed by name:
+    ///
+    /// | Section     | Key                 | Value |
+    /// |-------------|---------------------|-------|
+    /// | `chain`     | `genesis`, `head`, `head_time`, `issued`, `next_slot` | the value |
+    /// | `codes`     | code hash           | 0 built in, 1 RISC-V |
+    /// | `contracts` | address             | `node_hash(code hash, storage root)` |
+    /// | `ledger`    | address             | balance (16), nonce (8) |
+    /// | `runtime`   | `hash`, `version`   | the runtime in force |
+    /// | `seats`     | address             | bond, first slot, leaving slot |
+    /// | `upgrades`  | `open`, `past/N`, `rest/ADDR` | the upgrade vote |
+    /// | `utility`   | address             | the validator's counters |
+    /// | `votekeys`  | address             | announcement number, keys |
+    ///
+    /// Numbers are big-endian. A section is rebuilt each slot except
+    /// contract storage, whose roots are kept until written (`Registry::
+    /// contract_root`), so a slot's cost grows with accounts and validators,
+    /// not with storage.
+    fn state_sections(&self) -> Vec<(&'static str, Leaves)> {
+        let chain = vec![
+            (b"genesis".to_vec(), self.genesis.to_vec()),
+            (b"head".to_vec(), self.head.to_vec()),
+            (
+                b"head_time".to_vec(),
+                self.head_time_ms.to_be_bytes().to_vec(),
+            ),
+            (
+                b"issued".to_vec(),
+                self.ledger.issued().to_be_bytes().to_vec(),
+            ),
+            (b"next_slot".to_vec(), self.next_slot.to_be_bytes().to_vec()),
+        ];
+        let runtime = vec![
+            (b"hash".to_vec(), self.runtime.hash().to_vec()),
+            (
+                b"version".to_vec(),
+                self.runtime.version().to_be_bytes().to_vec(),
+            ),
+        ];
+        let utility = self
+            .utility
+            .iter()
+            .map(|(who, u)| {
+                let mut v = Vec::with_capacity(80);
+                for n in [
+                    u.votes,
+                    u.proposals,
+                    u.txs_served,
+                    u.missed_votes,
+                    u.missed_turns,
+                    u.points,
+                ] {
+                    v.extend_from_slice(&n.to_be_bytes());
+                }
+                v.extend_from_slice(&u.earned.to_be_bytes());
+                v.extend_from_slice(&u.earned_fees.to_be_bytes());
+                (who.0.to_vec(), v)
+            })
+            .collect();
+        vec![
+            ("chain", chain),
+            ("codes", self.contracts.code_leaves()),
+            ("contracts", self.contracts.contract_leaves()),
+            ("ledger", self.ledger.state_leaves()),
+            ("runtime", runtime),
+            ("seats", self.seats.state_leaves()),
+            ("upgrades", self.upgrades.state_leaves()),
+            ("utility", utility),
+            ("votekeys", self.votekeys.state_leaves()),
+        ]
+    }
+
+    fn section_roots(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        self.state_sections()
+            .iter()
+            .map(|(name, leaves)| {
+                (
+                    name.as_bytes().to_vec(),
+                    crate::merkle::root(leaves).to_vec(),
+                )
+            })
+            .collect()
+    }
+
+    fn compute_state_root(&self) -> Hash {
+        crate::merkle::root(&self.section_roots())
+    }
+
+    /// Proves what `key` holds in `section` (see `state_sections`) under
+    /// `state_root()`; for a contract, with `storage`, what that key holds
+    /// in its storage too. `None` if the section does not exist (or, for
+    /// `storage`, the contract does not).
+    pub fn prove(&self, section: &str, key: &[u8], storage: Option<&[u8]>) -> Option<StateProof> {
+        let sections = self.state_sections();
+        let leaves = &sections.iter().find(|(name, _)| *name == section)?.1;
+        let roots = self.section_roots();
+        let (_, section_proof) = crate::merkle::prove(&roots, section.as_bytes());
+        let (value, proof) = crate::merkle::prove(leaves, key);
+        let storage = match storage {
+            None => None,
+            Some(skey) => {
+                if section != "contracts" {
+                    return None;
+                }
+                let address = Address::from_slice(key)?;
+                let (code, root, value, proof) = self.contracts.prove_storage(address, skey)?;
+                Some(StorageProof {
+                    code,
+                    root,
+                    key: skey.to_vec(),
+                    value,
+                    proof,
+                })
+            }
+        };
+        Some(StateProof {
+            section: section.to_string(),
+            section_root: crate::merkle::root(leaves),
+            section_proof,
+            key: key.to_vec(),
+            value,
+            proof,
+            storage,
         })
     }
 
@@ -521,6 +661,9 @@ impl Chain {
         if block.parent != self.head {
             return Err(Error::WrongParent);
         }
+        if block.state_root != self.state_root {
+            return Err(Error::WrongStateRoot);
+        }
         if block.time_ms <= self.head_time_ms {
             return Err(Error::TimeNotAfterParent {
                 got: block.time_ms,
@@ -601,9 +744,11 @@ impl Chain {
         self.head_time_ms = block.time_ms;
         self.next_slot = slot + 1;
         let released = self.release_bonds()?;
+        self.state_root = self.compute_state_root();
         Ok(Finalized {
             block: block_id,
             time_ms: block.time_ms,
+            state_root: block.state_root,
             parent: block.parent,
             proposer: block.proposer,
             voters: voters.into_iter().collect(),
@@ -639,6 +784,7 @@ impl Chain {
             self.utility.entry(leader).or_default().missed_turns += 1;
         }
         self.next_slot += 1;
+        self.state_root = self.compute_state_root();
         leader
     }
 
@@ -920,4 +1066,118 @@ pub fn tx_gas(tx: &Tx) -> u64 {
 /// The gas a block's transactions ask for together.
 pub fn block_gas(txs: &[Tx]) -> u64 {
     txs.iter().map(tx_gas).fold(0, u64::saturating_add)
+}
+
+/// Sorted key-value leaves of one state section.
+type Leaves = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// What a key holds in the chain's state, and the hashes that tie it to the
+/// state root (`Chain::prove`, `verify_state_proof`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateProof {
+    pub section: String,
+    pub section_root: Hash,
+    /// That `section_root` is the section's entry in the state root.
+    pub section_proof: crate::merkle::Proof,
+    pub key: Vec<u8>,
+    /// What the key holds in the section (`None`: nothing).
+    pub value: Option<Vec<u8>>,
+    pub proof: crate::merkle::Proof,
+    /// For a contract: what a key in its storage holds.
+    pub storage: Option<StorageProof>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageProof {
+    /// The contract's code hash and storage root: its `contracts` value is
+    /// `node_hash(code, root)`.
+    pub code: Hash,
+    pub root: Hash,
+    pub key: Vec<u8>,
+    pub value: Option<Vec<u8>>,
+    pub proof: crate::merkle::Proof,
+}
+
+impl StateProof {
+    /// The proof as bytes, for the wire (`decode` reads it back).
+    pub fn encode(&self) -> Vec<u8> {
+        use crate::merkle::Out;
+        let mut out = Out::default();
+        out.bytes(self.section.as_bytes()).bytes(&self.section_root);
+        self.section_proof.write(&mut out);
+        out.bytes(&self.key).opt(self.value.as_deref());
+        self.proof.write(&mut out);
+        match &self.storage {
+            Some(s) => {
+                out.0.push(1);
+                out.bytes(&s.code)
+                    .bytes(&s.root)
+                    .bytes(&s.key)
+                    .opt(s.value.as_deref());
+                s.proof.write(&mut out);
+            }
+            None => out.0.push(0),
+        }
+        out.0
+    }
+
+    /// Reads `encode`'s bytes; `None` for anything else.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        use crate::merkle::{In, Proof};
+        let mut input = In(bytes);
+        let section = String::from_utf8(input.bytes()?).ok()?;
+        let section_root: Hash = input.bytes()?.try_into().ok()?;
+        let section_proof = Proof::read(&mut input)?;
+        let key = input.bytes()?;
+        let value = input.opt()?;
+        let proof = Proof::read(&mut input)?;
+        let storage = match *input.bytes_raw(1)?.first()? {
+            0 => None,
+            1 => Some(StorageProof {
+                code: input.bytes()?.try_into().ok()?,
+                root: input.bytes()?.try_into().ok()?,
+                key: input.bytes()?,
+                value: input.opt()?,
+                proof: Proof::read(&mut input)?,
+            }),
+            _ => return None,
+        };
+        input.done().then_some(Self {
+            section,
+            section_root,
+            section_proof,
+            key,
+            value,
+            proof,
+            storage,
+        })
+    }
+}
+
+/// Checks a `StateProof` against a state root (from a block you trust):
+/// that the section, the key's value, and (for storage) the stored value
+/// all hang from `state_root`. Needs no chain, only the proof.
+pub fn verify_state_proof(state_root: &Hash, proof: &StateProof) -> bool {
+    use crate::merkle::{node_hash, verify};
+    let section_ok = verify(
+        state_root,
+        proof.section.as_bytes(),
+        Some(&proof.section_root),
+        &proof.section_proof,
+    );
+    let key_ok = verify(
+        &proof.section_root,
+        &proof.key,
+        proof.value.as_deref(),
+        &proof.proof,
+    );
+    let storage_ok = match &proof.storage {
+        None => true,
+        Some(s) => {
+            proof.section == "contracts"
+                && proof.value.as_deref() == Some(&node_hash(&s.code, &s.root)[..])
+                && verify(&s.root, &s.key, s.value.as_deref(), &s.proof)
+        }
+    };
+    section_ok && key_ok && storage_ok
 }

@@ -41,6 +41,8 @@ pub struct Finalized {
     pub block: Hash,
     /// The block's time: milliseconds since 1970 (UTC), as its proposer set it.
     pub time_ms: u64,
+    /// The state root the block named: the chain's state before it.
+    pub state_root: Hash,
     /// The id of the block before this one (all zeros for the first).
     pub parent: Hash,
     pub proposer: Address,
