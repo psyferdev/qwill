@@ -32,6 +32,7 @@
 
 use crate::announce::{self, Verified};
 use crate::block::{vote_message, Block, Vote};
+use crate::codec::{Put, Reader};
 use crate::contracts::Registry;
 use crate::error::{Error, Result};
 use crate::fees;
@@ -50,6 +51,7 @@ use crate::settings::{
     SLASH_FINDER_PERCENT, SLOTS_PER_EPOCH,
 };
 use crate::slashing::{self, Evidence};
+use crate::snapshot::SnapshotInfo;
 use crate::tx::{Body, SignedTx, Tx};
 use crate::votekeys::{Accepted, VoteKeys};
 use qwill_contracts::Address;
@@ -186,6 +188,100 @@ impl Chain {
             state_root: Hash::default(),
         };
         chain.state_root = chain.compute_state_root();
+        Ok(chain)
+    }
+
+    // ── Snapshots ───────────────────────────────────────────────────────
+    /// The whole state as it stands, in one file (see `snapshot.rs`).
+    pub fn snapshot(&self) -> Vec<u8> {
+        let mut put = Put::new()
+            .raw(crate::snapshot::MAGIC)
+            .byte(self.params.network.id())
+            .raw(&self.genesis)
+            .u64(self.next_slot)
+            .raw(&self.head)
+            .u64(self.head_time_ms)
+            .raw(&self.state_root);
+        put = self.ledger.snapshot_write(put);
+        put = self.seats.snapshot_write(put);
+        put = self.votekeys.snapshot_write(put);
+        put = put.u64(self.utility.len() as u64);
+        for (who, u) in &self.utility {
+            put = put
+                .address(*who)
+                .u64(u.votes)
+                .u64(u.proposals)
+                .u64(u.txs_served)
+                .u64(u.missed_votes)
+                .u64(u.missed_turns)
+                .u64(u.points)
+                .u128(u.earned)
+                .u128(u.earned_fees);
+        }
+        put = put.bytes(self.runtime.code());
+        put = self.upgrades.snapshot_write(put);
+        put = self.contracts.snapshot_write(put);
+        put.finish()
+    }
+
+    /// Rebuilds a chain from `snapshot`, and refuses it unless every part
+    /// reads back exactly and the state root it adds up to is the one it
+    /// names. Whether that root is the real chain's is the caller's to check
+    /// (see `snapshot.rs`).
+    pub fn from_snapshot(bytes: &[u8]) -> Result<Self> {
+        let mut reader = Reader::new(bytes);
+        let info = SnapshotInfo::read(&mut reader)?;
+        let ledger = Ledger::snapshot_read(&mut reader)?;
+        let seats = Seats::snapshot_read(&mut reader)?;
+        let votekeys = VoteKeys::snapshot_read(&mut reader)?;
+        let count = reader.u64("number of utility records")?;
+        let mut utility = BTreeMap::new();
+        for _ in 0..count {
+            let who = reader.address("validator")?;
+            let record = Utility {
+                votes: reader.u64("votes")?,
+                proposals: reader.u64("proposals")?,
+                txs_served: reader.u64("transactions served")?,
+                missed_votes: reader.u64("missed votes")?,
+                missed_turns: reader.u64("missed turns")?,
+                points: reader.u64("points")?,
+                earned: reader.u128("earned")?,
+                earned_fees: reader.u128("earned fees")?,
+            };
+            if utility.insert(who, record).is_some() {
+                return Err(Error::Malformed("a utility record given twice"));
+            }
+        }
+        let runtime = Runtime::load(&reader.bytes("runtime")?)?;
+        let upgrades = Upgrades::snapshot_read(&mut reader)?;
+        let vm = Vm::default();
+        let mut contracts = Registry::with_built_ins()?;
+        contracts.set_chain(ChainId::new(info.network, info.genesis));
+        contracts.snapshot_read(&vm, &mut reader)?;
+        reader.finish("snapshot (extra bytes at the end)")?;
+
+        let mut chain = Self {
+            ledger,
+            contracts,
+            votekeys,
+            seats,
+            vm,
+            params: info.network.params(),
+            genesis: info.genesis,
+            head: info.head,
+            head_time_ms: info.head_time_ms,
+            next_slot: info.next_slot,
+            utility,
+            runtime,
+            upgrades,
+            state_root: Hash::default(),
+        };
+        chain.state_root = chain.compute_state_root();
+        if chain.state_root != info.state_root {
+            return Err(Error::BadSnapshot(
+                "its contents do not add up to the state root it names".into(),
+            ));
+        }
         Ok(chain)
     }
 

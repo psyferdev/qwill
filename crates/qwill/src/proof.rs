@@ -106,7 +106,7 @@ pub fn run(args: &[String]) -> Result<ExitCode> {
 /// Waits (up to a minute) for the block at `slot` to be final, and returns
 /// the state root it names. A slot can be skipped: then the next block names
 /// a newer root, and the proof must be fetched again.
-fn block_root(node: &str, slot: u64, expected: &str) -> Result<String> {
+pub(crate) fn block_root(node: &str, slot: u64, expected: &str) -> Result<String> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(60) {
         if let Ok(text) = ask_ok(

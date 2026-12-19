@@ -98,6 +98,11 @@ pub struct Program {
 }
 
 impl Program {
+    /// The ELF bytes it was loaded from.
+    pub fn elf(&self) -> &[u8] {
+        &self.elf
+    }
+
     /// Runs the contract as `caller` in chain slot `slot`, with up to `gas_limit`
     /// gas, against `state`. Like `State::call`: the writes and events land
     /// only if the contract succeeds. Gas is charged either way.

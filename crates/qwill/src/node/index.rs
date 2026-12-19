@@ -144,8 +144,18 @@ CREATE TABLE slashes (
     PRIMARY KEY (seq, who, correlated)
 ) WITHOUT ROWID;
 CREATE INDEX slashes_by_who ON slashes (who, seq);
+CREATE TABLE meta (
+    key    TEXT PRIMARY KEY,
+    value  BLOB NOT NULL
+) WITHOUT ROWID;
 CREATE INDEX logs_by_topic ON logs (topic0, seq);
 ";
+
+/// Names this version's schema, so a saved index from another one is not
+/// taken for this one's.
+fn schema_id() -> Hash {
+    qwill_chain::shake::<32>("qwill/explorer/schema/v1", &[SCHEMA.as_bytes()])
+}
 
 // ── What a lookup gives back ────────────────────────────────────────────
 pub struct BlockRec {
@@ -309,11 +319,90 @@ impl Index {
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF; PRAGMA temp_store = MEMORY;",
         )
         .and_then(|()| db.execute_batch(SCHEMA))
+        .and_then(|()| {
+            db.execute(
+                "INSERT INTO meta (key, value) VALUES ('schema', ?1)",
+                params![&schema_id()[..]],
+            )
+            .map(|_| ())
+        })
         .map_err(|e| format!("could not set up the explorer index: {e}"))?;
         Ok(Self {
             db,
             blocks: 0,
             oldest: None,
+            batching: false,
+        })
+    }
+
+    /// Copies the index, as it stands, to `to` (which must not exist),
+    /// marked as the index of the chain before `slot`. For snapshots.
+    pub fn save_copy(&mut self, to: &Path, slot: u64) -> Result<(), String> {
+        if self.batching {
+            return Err("the index is in the middle of a batch".into());
+        }
+        let path = to
+            .to_str()
+            .ok_or_else(|| format!("{} is not a path SQLite can take", to.display()))?;
+        self.db
+            .execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('slot', ?1)",
+                params![int(slot)],
+            )
+            .and_then(|_| self.db.execute("VACUUM INTO ?1", params![path]))
+            .map(|_| ())
+            .map_err(|e| format!("could not copy the explorer index: {e}"))
+    }
+
+    /// Opens `dir/explorer.db` as a copy of `from` (a `save_copy`), if
+    /// `from` was made by this version for the chain before `slot`.
+    pub fn open_copy(dir: &Path, from: &Path, slot: u64) -> Result<Self, String> {
+        let path = dir.join(FILE);
+        for old in [
+            path.clone(),
+            dir.join(format!("{FILE}-wal")),
+            dir.join(format!("{FILE}-shm")),
+        ] {
+            match std::fs::remove_file(&old) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("could not clear {}: {e}", old.display())),
+            }
+        }
+        std::fs::copy(from, &path)
+            .map_err(|e| format!("could not copy {}: {e}", from.display()))?;
+        let db = Connection::open(&path)
+            .map_err(|e| format!("could not open {}: {e}", path.display()))?;
+        db.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF; PRAGMA temp_store = MEMORY;",
+        )
+        .map_err(|e| e.to_string())?;
+        let meta = |key: &str| -> Option<Vec<u8>> {
+            db.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {
+                r.get::<_, rusqlite::types::Value>(0)
+            })
+            .ok()
+            .map(|v| match v {
+                rusqlite::types::Value::Blob(b) => b,
+                rusqlite::types::Value::Integer(i) => i.to_be_bytes().to_vec(),
+                _ => Vec::new(),
+            })
+        };
+        if meta("schema").as_deref() != Some(&schema_id()[..]) {
+            return Err("the saved index was made by another version".into());
+        }
+        if meta("slot") != Some(int(slot).to_be_bytes().to_vec()) {
+            return Err("the saved index is not from the same slot as the snapshot".into());
+        }
+        let (blocks, oldest): (i64, Option<i64>) = db
+            .query_row("SELECT count(*), min(slot) FROM blocks", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            db,
+            blocks: blocks as u64,
+            oldest: oldest.map(|s| s as u64),
             batching: false,
         })
     }

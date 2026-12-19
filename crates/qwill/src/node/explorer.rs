@@ -63,6 +63,17 @@ struct Sample {
     validators: usize,
 }
 
+/// The explorer's running totals (see `Explorer::totals`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Totals {
+    pub next_seq: u64,
+    pub txs_total: u64,
+    pub txs_ok: u64,
+    pub txs_failed: u64,
+    pub fees_total: u128,
+    pub gas_total: u128,
+}
+
 pub struct Explorer {
     index: Index,
     next_seq: u64,
@@ -114,6 +125,41 @@ impl Explorer {
     }
 
     /// Many slots are coming at once (a journal replay): write them together.
+    /// The running totals, to save with a snapshot (`snapshots.rs`).
+    pub fn totals(&self) -> Totals {
+        Totals {
+            next_seq: self.next_seq,
+            txs_total: self.txs_total,
+            txs_ok: self.txs_ok,
+            txs_failed: self.txs_failed,
+            fees_total: self.fees_total,
+            gas_total: self.gas_total,
+        }
+    }
+
+    /// Copies the index to `to` for a snapshot of the chain before `slot`.
+    pub fn save_index(&mut self, to: &std::path::Path, slot: u64) -> Result<(), String> {
+        self.index.save_copy(to, slot)
+    }
+
+    /// An explorer whose index is the copy `from` made at `slot`, with the
+    /// totals saved alongside it.
+    pub fn resume(
+        dir: &std::path::Path,
+        from: &std::path::Path,
+        slot: u64,
+        totals: &Totals,
+    ) -> Result<Self, String> {
+        let mut explorer = Self::with_index(Index::open_copy(dir, from, slot)?);
+        explorer.next_seq = totals.next_seq;
+        explorer.txs_total = totals.txs_total;
+        explorer.txs_ok = totals.txs_ok;
+        explorer.txs_failed = totals.txs_failed;
+        explorer.fees_total = totals.fees_total;
+        explorer.gas_total = totals.gas_total;
+        Ok(explorer)
+    }
+
     pub fn begin_batch(&mut self) {
         self.index.begin();
     }
@@ -2026,6 +2072,29 @@ impl Node {
 
 // ── State proofs ────────────────────────────────────────────────────────
 impl Node {
+    /// `GET /api/snapshot/info`: what `GET /api/snapshot` would give: the
+    /// slot it is for, the state root it adds up to, its size and hash.
+    pub(super) fn snapshot_info(&mut self) -> Reply {
+        let bytes = self.served_snapshot();
+        let info = qwill_chain::SnapshotInfo::peek(&bytes).map_err(|e| e.to_string())?;
+        Ok(Obj::new()
+            .flag("ok", true)
+            .str("network", info.network.name())
+            .num("slot", info.next_slot)
+            .str("state_root", &hex(&info.state_root))
+            .str("head", &hex(&info.head))
+            .num("bytes", bytes.len() as u64)
+            .str(
+                "hash",
+                &hex(&qwill_chain::shake::<32>(
+                    "qwill/snapshot-file/v1",
+                    &[&bytes],
+                )),
+            )
+            .num("every", self.save_every)
+            .finish())
+    }
+
     /// `GET /api/proof?section=ledger&key=0x…|name&storage=0x…`: what a key
     /// holds in the chain's state, with the proof that ties it to the state
     /// root (`Chain::prove`). The root is the state as the last slot left

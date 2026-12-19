@@ -56,6 +56,7 @@ mod runtime;
 mod seats;
 mod settings;
 mod slashing;
+pub mod snapshot;
 mod tx;
 mod validator;
 mod votekeys;
@@ -93,6 +94,7 @@ pub use runtime::{runtime_hash, Activation, Proposal, Runtime, Upgrades, GENESIS
 pub use seats::{epoch_age, epoch_of, is_epoch_start, next_epoch_start, Seat, Seats};
 pub use settings::*;
 pub use slashing::Evidence;
+pub use snapshot::SnapshotInfo;
 pub use tx::{Body, SignedTx, Tx};
 pub use validator::{Action, Behavior, Validator, ROTATE_WHEN_LEFT};
 pub use votekeys::{Accepted, VoteKeys};

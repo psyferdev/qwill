@@ -53,6 +53,15 @@ impl Network {
         }
     }
 
+    /// The network with this `id`.
+    pub const fn from_id(id: u8) -> Option<Self> {
+        match id {
+            1 => Some(Self::Testnet),
+            2 => Some(Self::Mainnet),
+            _ => None,
+        }
+    }
+
     /// Reads `testnet` or `mainnet`, in any case.
     pub fn parse(text: &str) -> Option<Self> {
         match text.to_ascii_lowercase().as_str() {

@@ -42,6 +42,7 @@
 //!   disk (the journal replays it).
 
 use crate::address::{address_of, contract_address, native_code_hash, program_code_hash};
+use crate::codec::{Put, Reader};
 use crate::error::{Error, Result};
 use crate::hash::Hash;
 use crate::ledger::{Coin, Ledger};
@@ -314,6 +315,78 @@ impl Registry {
         registry.set_native_abi(native_code_hash(MEDIA_NAME), MEDIA_ABI);
         registry.set_native_abi(native_code_hash(SOURCES_NAME), SOURCES_ABI);
         Ok(registry)
+    }
+
+    /// Writes every RISC-V program (built-ins are part of the node, not the
+    /// snapshot) and every contract with its storage (`snapshot.rs`).
+    pub(crate) fn snapshot_write(&self, mut put: Put) -> Put {
+        let programs: Vec<&Program> = self
+            .codes
+            .values()
+            .filter_map(|code| match code {
+                Code::Program(program) => Some(program),
+                Code::Native(_) => None,
+            })
+            .collect();
+        put = put.u64(programs.len() as u64);
+        for program in programs {
+            put = put.bytes(program.elf());
+        }
+        put = put.u64(self.contracts.len() as u64);
+        for (address, contract) in &self.contracts {
+            put = put
+                .address(*address)
+                .raw(&contract.code_hash)
+                .u64(contract.state.len() as u64);
+            for (key, value) in contract.state.entries() {
+                put = put.bytes(key).bytes(value);
+            }
+        }
+        put
+    }
+
+    /// Reads what `snapshot_write` wrote into a registry that holds the
+    /// built-ins (`with_built_ins`): the programs are loaded (and so
+    /// checked) again, and every contract, built-ins included, takes the
+    /// storage the snapshot gives it.
+    pub(crate) fn snapshot_read(&mut self, vm: &Vm, reader: &mut Reader) -> Result<()> {
+        let count = reader.u64("number of programs")?;
+        for _ in 0..count {
+            let elf = reader.bytes("program")?;
+            let program = vm
+                .load(&elf)
+                .map_err(|why| Error::BadProgram(why.to_string()))?;
+            if !self.add_program(program_code_hash(&elf), program, &elf) {
+                return Err(Error::Malformed("a program given twice"));
+            }
+        }
+        let count = reader.u64("number of contracts")?;
+        let mut contracts = BTreeMap::new();
+        let mut last: Option<Address> = None;
+        for _ in 0..count {
+            let address = reader.address("contract")?;
+            if last.is_some_and(|l| l >= address) {
+                return Err(Error::Malformed("contracts out of order"));
+            }
+            last = Some(address);
+            let code_hash = reader.take_array::<32>("code hash")?;
+            if !self.codes.contains_key(&code_hash) {
+                return Err(Error::Malformed("a contract whose code is missing"));
+            }
+            let entries = reader.u64("number of stored values")?;
+            let mut state = State::default();
+            for _ in 0..entries {
+                let key = reader.bytes("storage key")?;
+                state.apply(key, Some(reader.bytes("stored value")?));
+            }
+            if state.len() as u64 != entries {
+                return Err(Error::Malformed("a storage key given twice"));
+            }
+            contracts.insert(address, Contract { code_hash, state });
+        }
+        self.contracts = contracts;
+        self.roots.borrow_mut().clear();
+        Ok(())
     }
 
     /// One contract's root: its code hash and its storage's Merkle root,

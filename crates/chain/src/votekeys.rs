@@ -29,6 +29,7 @@
 //!   checked from state alone.
 
 use crate::announce::{self, Verified};
+use crate::codec::{Put, Reader};
 use crate::error::{Error, Result};
 use crate::network::{ChainId, Network};
 use crate::settings::{MAX_KEYS_KEPT, MIN_ACTIVATION_DELAY};
@@ -79,6 +80,49 @@ impl VoteKeys {
                 (who.0.to_vec(), v)
             })
             .collect()
+    }
+
+    /// Writes every account's keys into a snapshot (`snapshot.rs`).
+    pub(crate) fn snapshot_write(&self, mut put: Put) -> Put {
+        put = put.u64(self.accounts.len() as u64);
+        for (who, entry) in &self.accounts {
+            put = put
+                .address(*who)
+                .u32(entry.seq)
+                .u32(entry.keys.len() as u32);
+            for live in &entry.keys {
+                put = put.u64(live.first_slot).bytes(&live.key.to_bytes());
+            }
+        }
+        put
+    }
+
+    /// Reads what `snapshot_write` wrote.
+    pub(crate) fn snapshot_read(reader: &mut Reader) -> Result<Self> {
+        let count = reader.u64("number of vote-key accounts")?;
+        let mut accounts = BTreeMap::new();
+        let mut last: Option<Address> = None;
+        for _ in 0..count {
+            let who = reader.address("vote-key account")?;
+            if last.is_some_and(|l| l >= who) {
+                return Err(Error::Malformed("vote-key accounts out of order"));
+            }
+            last = Some(who);
+            let seq = reader.u32("announcement number")?;
+            let keys = reader.u32("number of vote keys")?;
+            let mut entry = Entry {
+                seq,
+                keys: Vec::new(),
+            };
+            for _ in 0..keys {
+                let first_slot = reader.u64("vote key's first slot")?;
+                let key = PublicKey::from_bytes(&reader.bytes("vote key")?)
+                    .map_err(|_| Error::Malformed("vote key"))?;
+                entry.keys.push(Live { first_slot, key });
+            }
+            accounts.insert(who, entry);
+        }
+        Ok(Self { accounts })
     }
 
     /// Checks an announcement against the rules without changing anything.

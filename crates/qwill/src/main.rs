@@ -27,6 +27,7 @@ mod node;
 mod proof;
 mod rotate;
 mod sign;
+mod snapshot;
 mod validator;
 mod wallet;
 
@@ -63,6 +64,8 @@ qwill: short names for the long commands
 
   qwill proof ACCOUNT            what an account holds, proven against the
                                chain's state root; more: qwill proof --help
+  qwill snapshot fetch           the chain's whole state at one slot, checked;
+                               more: qwill snapshot --help
 
 Keys live in $QWILL_HOME (default ~/.qwill).
 ";
@@ -86,6 +89,7 @@ fn main() -> ExitCode {
         "validator" => validator::run(rest),
         "genesis" => genesis::run(rest),
         "proof" => proof::run(rest),
+        "snapshot" => snapshot::run(rest),
         "help" | "--help" | "-h" => {
             print!("{HELP}");
             Ok(ExitCode::SUCCESS)

@@ -32,6 +32,7 @@
 
 use crate::block::Block;
 use crate::chain::{block_capacity, tx_gas, Chain};
+use crate::codec::{Put, Reader};
 use crate::error::{Error, Result};
 use crate::fees;
 use crate::genesis::{Allocation, Genesis};
@@ -179,6 +180,9 @@ pub struct Devnet {
 
 const WALLET_DOMAIN: &str = "qwill/devnet/wallet/v0";
 
+/// The first bytes of a saved devnet (`Devnet::save`).
+const DEVNET_MAGIC: &[u8; 14] = b"qwill-devnet/1";
+
 /// The seed of a key the devnet holds: from its name alone, or from a secret
 /// and its name (see `Config::secret`).
 fn key_seed(secret: Option<&[u8; 32]>, domain: &str, name: &str) -> [u8; 32] {
@@ -291,6 +295,84 @@ impl Devnet {
             tape_broken: false,
             secret: config.secret,
         })
+    }
+
+    // ── Saving and resuming ─────────────────────────────────────────────
+    /// Everything this devnet holds, to start again from here instead of
+    /// from genesis (`resume`): the chain's snapshot, its validators (with
+    /// their seeds: this holds secrets, keep it with the journal), wallets,
+    /// faucet cooldowns and the waiting transactions. Take it between slots,
+    /// once `take_inputs` has handed everything to the journal.
+    pub fn save(&self) -> Vec<u8> {
+        let mut put = Put::new().raw(DEVNET_MAGIC).bytes(&self.chain.snapshot());
+        for list in [&self.validators, &self.applicants] {
+            put = put.u32(list.len() as u32);
+            for validator in list.iter() {
+                put = validator.save(put);
+            }
+        }
+        let theirs: Vec<&Wallet> = self
+            .wallets
+            .iter()
+            .filter(|w| !self.system.contains(&w.name))
+            .collect();
+        put = put.u32(theirs.len() as u32);
+        for wallet in theirs {
+            put = put.bytes(wallet.name.as_bytes());
+        }
+        put = put.u64(self.taps.len() as u64);
+        for (who, slot) in &self.taps {
+            put = put.address(*who).u64(*slot);
+        }
+        put = put.u32(self.mempool.len() as u32);
+        for tx in &self.mempool {
+            put = put.bytes(&tx.encode());
+        }
+        put.finish()
+    }
+
+    /// Starts a devnet from what `save` wrote, with `config` (the one it was
+    /// made with: its genesis must be the saved chain's). The chain is
+    /// rebuilt from its snapshot and checked against its state root.
+    pub fn resume(config: &Config, bytes: &[u8]) -> Result<Self> {
+        let mut net = Self::new(config)?;
+        let mut reader = Reader::new(bytes);
+        if &reader.take_array::<14>("saved devnet")? != DEVNET_MAGIC {
+            return Err(Error::BadSnapshot("not a saved devnet".into()));
+        }
+        let chain = Chain::from_snapshot(&reader.bytes("chain snapshot")?)?;
+        if chain.chain_id() != net.chain.chain_id() {
+            return Err(Error::BadSnapshot(
+                "it was saved from a chain with another genesis".into(),
+            ));
+        }
+        let slot = chain.next_slot();
+        let mut lists = [Vec::new(), Vec::new()];
+        for list in &mut lists {
+            for _ in 0..reader.u32("number of validators")? {
+                list.push(Validator::restore(&mut reader, slot)?);
+            }
+        }
+        let [validators, applicants] = lists;
+        for _ in 0..reader.u32("number of wallets")? {
+            let name = String::from_utf8(reader.bytes("wallet name")?)
+                .map_err(|_| Error::Malformed("wallet name"))?;
+            let seed = key_seed(net.secret.as_ref(), WALLET_DOMAIN, &name);
+            net.wallets.push(Wallet::devnet(&name, &seed)?);
+        }
+        for _ in 0..reader.u64("number of faucet taps")? {
+            let who = reader.address("faucet tap")?;
+            net.taps.insert(who, reader.u64("tap slot")?);
+        }
+        for _ in 0..reader.u32("number of waiting transactions")? {
+            net.mempool
+                .push(Tx::decode(&reader.bytes("waiting transaction")?)?);
+        }
+        reader.finish("saved devnet (extra bytes at the end)")?;
+        net.chain = chain;
+        net.validators = validators;
+        net.applicants = applicants;
+        Ok(net)
     }
 
     // ── The journal ─────────────────────────────────────────────────────

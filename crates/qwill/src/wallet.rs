@@ -232,6 +232,51 @@ fn ask(node: &str, method: &str, target: &str, body: &[u8]) -> Result<(u16, Stri
     Ok((status, body.to_string()))
 }
 
+/// A GET whose answer is bytes (a snapshot), up to `limit` of them.
+pub(crate) fn fetch_bytes(node: &str, target: &str, limit: u64) -> Result<Vec<u8>> {
+    let address = node_address(node)?;
+    let mut stream = TcpStream::connect(&address).map_err(|_| {
+        format!("no node answering at {node}; start one with `qwill devnet --serve`")
+    })?;
+    stream.set_read_timeout(Some(NODE_TIMEOUT * 6))?;
+    write!(
+        stream,
+        "GET {target} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut raw = Vec::new();
+    stream.take(limit).read_to_end(&mut raw)?;
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("the node's answer was cut short")?;
+    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let status: u16 = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .ok_or("the node's answer had no status")?;
+    let body = raw[split + 4..].to_vec();
+    if status != 200 {
+        return Err(format!(
+            "the node answered {status}: {}",
+            String::from_utf8_lossy(&body)
+        )
+        .into());
+    }
+    let length = head
+        .lines()
+        .find_map(|l| {
+            let (name, value) = l.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())?
+        })
+        .ok_or("the node's answer has no length")?;
+    if body.len() != length {
+        return Err("the download was cut short".into());
+    }
+    Ok(body)
+}
+
 /// Asks, and turns a refusal into its own explanation.
 pub(crate) fn ask_ok(node: &str, method: &str, target: &str, body: &[u8]) -> Result<String> {
     let (status, text) = ask(node, method, target, body)?;

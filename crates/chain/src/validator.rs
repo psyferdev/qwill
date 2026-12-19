@@ -26,6 +26,7 @@
 use crate::address::address_of;
 use crate::announce;
 use crate::block::{vote_message, Vote};
+use crate::codec::{Put, Reader};
 use crate::error::{Error, Result};
 use crate::hash::Hash;
 use crate::network::{ChainId, Network};
@@ -89,6 +90,9 @@ pub struct Validator {
     /// Where this validator's rotated vote keys come from (see
     /// `start_rotation_at`).
     rotation_master: [u8; 32],
+    /// What its identity (and everything else) comes from, kept so a devnet
+    /// can save it (`Devnet::save`).
+    seed: [u8; 32],
 }
 
 impl Validator {
@@ -159,10 +163,8 @@ impl Validator {
                 },
                 next: None,
                 seq: 1,
-                rotation_master: crate::hash::shake::<32>(
-                    "qwill/devnet/rotation-vote-keys/v1",
-                    &[seed],
-                ),
+                rotation_master: rotation_master(seed),
+                seed: *seed,
             },
             first,
         ))
@@ -367,6 +369,96 @@ impl Validator {
             Behavior::Flaky { every } => slot.is_multiple_of(every),
         }
     }
+}
+
+fn rotation_master(seed: &[u8; 32]) -> [u8; 32] {
+    crate::hash::shake::<32>("qwill/devnet/rotation-vote-keys/v1", &[seed])
+}
+
+// ── Saving a devnet's validator ─────────────────────────────────────────
+impl Validator {
+    /// Everything needed to make this validator again (`restore`): its name,
+    /// seed and behaviour, and where its vote keys stand. Holds secrets: for
+    /// the node's own disk only (`Devnet::save`).
+    pub(crate) fn save(&self, mut put: Put) -> Put {
+        put = put
+            .bytes(self.name.as_bytes())
+            .raw(&self.seed)
+            .byte(self.height);
+        put = match self.behavior {
+            Behavior::Steady => put.byte(0),
+            Behavior::Flaky { every } => put.byte(1).u64(every),
+        };
+        put = put.u32(self.seq);
+        put = save_held(put, &self.key);
+        match &self.next {
+            Some(next) => save_held(put.byte(1), next),
+            None => put.byte(0),
+        }
+    }
+
+    /// Makes a saved validator again, with its current vote key moved on to
+    /// `slot` (every leaf before it erased, as `maintain` does).
+    pub(crate) fn restore(reader: &mut Reader, slot: u64) -> Result<Self> {
+        let name = String::from_utf8(reader.bytes("validator name")?)
+            .map_err(|_| Error::Malformed("validator name"))?;
+        let seed = reader.take_array::<32>("validator seed")?;
+        let height = reader.byte("key height")?;
+        let behavior = match reader.byte("behaviour")? {
+            0 => Behavior::Steady,
+            1 => Behavior::Flaky {
+                every: reader.u64("flaky every")?.max(1),
+            },
+            _ => return Err(Error::Malformed("behaviour")),
+        };
+        let seq = reader.u32("announcement number")?;
+        let mut key = restore_held(reader, height)?;
+        if let Some(leaf) = slot.checked_sub(key.first_slot) {
+            let leaf = u32::try_from(leaf).unwrap_or(u32::MAX);
+            key.vote.advance_to(leaf).map_err(vote_error)?;
+        }
+        let next = match reader.byte("next key")? {
+            0 => None,
+            1 => Some(restore_held(reader, height)?),
+            _ => return Err(Error::Malformed("next key")),
+        };
+        let scheme = DEFAULT_BACKEND;
+        let identity = scheme.generate_deterministic_from_seed(&seed)?;
+        let address = address_of(scheme.id(), &identity.public_key());
+        Ok(Self {
+            name,
+            address,
+            behavior,
+            height,
+            scheme,
+            identity,
+            key,
+            next,
+            seq,
+            rotation_master: rotation_master(&seed),
+            seed,
+        })
+    }
+}
+
+fn save_held(put: Put, held: &Held) -> Put {
+    put.u64(held.first_slot)
+        .byte(u8::from(held.registered))
+        .raw(&held.master)
+}
+
+fn restore_held(reader: &mut Reader, height: u8) -> Result<Held> {
+    let first_slot = reader.u64("key's first slot")?;
+    let registered = reader.byte("registered")? != 0;
+    let master = reader.take_array::<32>("key seed")?;
+    let (vote, _) =
+        VoteKey::from_master_seed(height, &master, MemoryStore::default()).map_err(vote_error)?;
+    Ok(Held {
+        vote,
+        first_slot,
+        registered,
+        master,
+    })
 }
 
 fn vote_error(error: qwill_votes::Error) -> Error {

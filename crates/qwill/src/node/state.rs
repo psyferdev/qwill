@@ -71,6 +71,12 @@ pub struct Node {
     faucet_visits: std::collections::HashMap<std::net::IpAddr, std::time::Instant>,
     /// Public nodes: each visitor's dry-run gas in the current minute.
     dry_runs: std::collections::HashMap<std::net::IpAddr, (std::time::Instant, u64)>,
+    /// The chain's next slot at the last save (`snapshots.rs`).
+    saved_at: u64,
+    /// Slots between saves.
+    pub(super) save_every: u64,
+    /// The chain snapshot `GET /api/snapshot` serves, made at each save.
+    served: Option<std::sync::Arc<Vec<u8>>>,
 }
 
 impl Node {
@@ -100,7 +106,58 @@ impl Node {
             faucet_visits: std::collections::HashMap::new(),
             dry_runs: std::collections::HashMap::new(),
             previews: std::collections::HashMap::new(),
+            saved_at: 0,
+            save_every: super::snapshots::EVERY,
+            served: None,
         }
+    }
+
+    /// Takes the counts a save recorded (the explorer's come with its index).
+    pub(super) fn resumed_from(&mut self, saved: &super::snapshots::Saved) {
+        self.played = saved.played;
+        self.finalized = saved.finalized;
+        self.skipped = saved.skipped;
+        self.saved_at = saved.slot;
+    }
+
+    /// Every `snapshots::EVERY` slots: a new chain snapshot to serve and,
+    /// with `--data`, a save to start from. A save that fails is reported
+    /// and the node goes on: the journal is still the record.
+    pub(super) fn maybe_save(&mut self) {
+        let slot = self.net.chain().next_slot();
+        if slot < self.saved_at + self.save_every {
+            return;
+        }
+        self.saved_at = slot;
+        self.served = Some(std::sync::Arc::new(self.net.chain().snapshot()));
+        let Some(store) = &self.store else {
+            return;
+        };
+        let (inputs, prefix) = store.position();
+        let dir = store.dir().to_path_buf();
+        let saved = super::snapshots::Saved {
+            inputs,
+            prefix,
+            slot,
+            played: self.played,
+            finalized: self.finalized,
+            skipped: self.skipped,
+            totals: self.explorer.totals(),
+            devnet: self.net.save(),
+        };
+        if let Err(e) = super::snapshots::write(&dir, &saved, &mut self.explorer) {
+            self.outbox
+                .push(format!("qwill devnet: could not save a snapshot: {e}\n"));
+        }
+    }
+
+    /// The chain snapshot to serve: the one made at the last save, or one
+    /// made now if there has been none yet.
+    pub(super) fn served_snapshot(&mut self) -> std::sync::Arc<Vec<u8>> {
+        if self.served.is_none() {
+            self.served = Some(std::sync::Arc::new(self.net.chain().snapshot()));
+        }
+        self.served.clone().expect("just made")
     }
 
     /// A public node's faucet: one tap per visitor per `FAUCET_IP_MINUTES`.

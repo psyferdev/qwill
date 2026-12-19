@@ -1404,3 +1404,59 @@ fn a_double_vote_is_slashed_and_shown() {
     let (_, state) = get(&node, "/api/state");
     assert!(state.contains("SLASHED"), "the log says so");
 }
+
+#[test]
+fn a_node_saves_snapshots_and_starts_from_them() {
+    let dir = std::env::temp_dir().join(format!("qwill-snap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let data = dir.to_str().unwrap();
+    let node = start(&["--data", data, "--snapshot-every", "10"]);
+    post(&node, "/api/wallet?name=mina");
+    post(&node, "/api/faucet?to=mina");
+    wait_for(&node, "the faucet payment", |s| {
+        field(s, "mina", "coins") == "300000000"
+    });
+    let slot = |node: &Node| -> u64 {
+        let (_, info) = get(node, "/api/account?address=mina");
+        info.split("\"slot\":")
+            .nth(1)
+            .and_then(|r| r.split([',', '}']).next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0)
+    };
+    while slot(&node) < 25 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(dir.join("snapshot.bin").exists(), "a save was written");
+    assert!(dir.join("explorer.snapshot.db").exists());
+    let (status, info) = get(&node, "/api/snapshot/info");
+    assert_eq!(status, 200, "{info}");
+    assert!(info.contains("\"every\":10"), "{info}");
+    // The snapshot itself is bytes: it starts with its magic.
+    let mut stream = TcpStream::connect(("127.0.0.1", node.port)).unwrap();
+    write!(
+        stream,
+        "GET /api/snapshot HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+        node.port
+    )
+    .unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    let body = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    assert!(raw.starts_with(b"HTTP/1.1 200"));
+    assert!(raw[body..].starts_with(b"qwill-snapshot/1"));
+    let (_, before) = get(&node, "/api/explorer/txs?limit=100");
+    drop(node);
+
+    // Back up: from the save, then the lines after it.
+    let node = start(&["--data", data, "--snapshot-every", "10"]);
+    let (_, state) = get(&node, "/api/state");
+    let (_, after) = get(&node, "/api/explorer/txs?limit=100");
+    // Everything the explorer knew is still there.
+    for id in before.split("\"id\":\"").skip(1).map(|s| &s[..66]) {
+        assert!(after.contains(id), "{id} is missing after the restart");
+    }
+    assert_eq!(field(&state, "mina", "coins"), "300000000");
+    drop(node);
+    let _ = std::fs::remove_dir_all(&dir);
+}

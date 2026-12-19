@@ -27,7 +27,7 @@
 //!   without it: back the two up together, and keep the key's copy private.
 
 use qwill_chain::journal::{config_line, needs_secret, parse, HEADER};
-use qwill_chain::{Config, Input};
+use qwill_chain::{shake, Config, Hash, Input};
 use rand_core::{OsRng, RngCore};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
@@ -85,6 +85,16 @@ pub fn secret(dir: &Path, create: bool) -> Result<Option<[u8; 32]>, String> {
 pub struct Store {
     path: PathBuf,
     out: BufWriter<File>,
+    /// Inputs in the journal so far, and a hash chained over their lines:
+    /// a snapshot names both, so it is only used with the journal it came
+    /// from (`snapshots.rs`).
+    written: u64,
+    prefix: Hash,
+}
+
+/// The journal-prefix hash after one more line.
+pub fn chain_prefix(prefix: &Hash, line: &str) -> Hash {
+    shake::<32>("qwill/node/journal-prefix/v1", &[prefix, line.as_bytes()])
 }
 
 /// What was on disk when the node started.
@@ -153,10 +163,15 @@ impl Store {
             .append(true)
             .open(&path)
             .map_err(|e| format!("could not open {}: {e}", path.display()))?;
+        let prefix = inputs.iter().fold(Hash::default(), |h, input| {
+            chain_prefix(&h, &input.to_line())
+        });
         Ok(Opened {
             store: Store {
                 path,
                 out: BufWriter::new(file),
+                written: inputs.len() as u64,
+                prefix,
             },
             config,
             inputs,
@@ -169,7 +184,10 @@ impl Store {
     pub fn append(&mut self, inputs: &[Input], sync: bool) -> Result<(), String> {
         let fail = |e: std::io::Error| format!("could not write {}: {e}", self.path.display());
         for input in inputs {
-            writeln!(self.out, "{}", input.to_line()).map_err(fail)?;
+            let line = input.to_line();
+            writeln!(self.out, "{line}").map_err(fail)?;
+            self.written += 1;
+            self.prefix = chain_prefix(&self.prefix, &line);
         }
         self.out.flush().map_err(fail)?;
         if sync {
@@ -180,6 +198,16 @@ impl Store {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The directory the journal is in.
+    pub fn dir(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("."))
+    }
+
+    /// Inputs written so far, and the hash of all of them (`chain_prefix`).
+    pub fn position(&self) -> (u64, Hash) {
+        (self.written, self.prefix)
     }
 }
 

@@ -47,6 +47,7 @@
 //!   transactions and nothing else. If that churn ever matters, refuse a leave
 //!   until the seat's first key is live.
 
+use crate::codec::{Put, Reader};
 use crate::error::{Error, Result};
 use crate::settings::{MAX_SEATS, MIN_SEATS, SLOTS_PER_EPOCH, UNBOND_EPOCHS};
 use qwill_contracts::Address;
@@ -141,6 +142,43 @@ impl Seats {
         };
         seat.leaves_at
             .map(|leaves| leaves.saturating_add(epochs.saturating_mul(SLOTS_PER_EPOCH)))
+    }
+
+    /// Writes every seat into a snapshot (`snapshot.rs`).
+    pub(crate) fn snapshot_write(&self, mut put: Put) -> Put {
+        put = put.u64(self.unbond_epochs).u64(self.seats.len() as u64);
+        for (who, seat) in &self.seats {
+            put = put.address(*who).u128(seat.bond).u64(seat.joins_at);
+            put = put_opt(put, seat.leaves_at);
+            put = put_opt(put, seat.slashed_at);
+        }
+        put
+    }
+
+    /// Reads what `snapshot_write` wrote.
+    pub(crate) fn snapshot_read(reader: &mut Reader) -> Result<Self> {
+        let unbond_epochs = reader.u64("unbonding epochs")?;
+        let count = reader.u64("number of seats")?;
+        let mut seats = BTreeMap::new();
+        let mut last: Option<Address> = None;
+        for _ in 0..count {
+            let who = reader.address("seat")?;
+            if last.is_some_and(|l| l >= who) {
+                return Err(Error::Malformed("seats out of order"));
+            }
+            last = Some(who);
+            let seat = Seat {
+                bond: reader.u128("bond")?,
+                joins_at: reader.u64("first voting slot")?,
+                leaves_at: read_opt(reader, "leaving slot")?,
+                slashed_at: read_opt(reader, "slashed slot")?,
+            };
+            seats.insert(who, seat);
+        }
+        Ok(Self {
+            seats,
+            unbond_epochs,
+        })
     }
 
     /// The correlation window, in epochs: the unbonding time, at least one.
@@ -326,6 +364,21 @@ impl Seats {
         due.into_iter()
             .filter_map(|who| self.seats.remove(&who).map(|seat| (who, seat.bond)))
             .collect()
+    }
+}
+
+pub(crate) fn put_opt(put: Put, value: Option<u64>) -> Put {
+    match value {
+        Some(v) => put.byte(1).u64(v),
+        None => put.byte(0),
+    }
+}
+
+pub(crate) fn read_opt(reader: &mut Reader, what: &'static str) -> Result<Option<u64>> {
+    match reader.byte(what)? {
+        0 => Ok(None),
+        1 => Ok(Some(reader.u64(what)?)),
+        _ => Err(Error::Malformed(what)),
     }
 }
 

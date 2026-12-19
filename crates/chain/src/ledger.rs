@@ -22,6 +22,7 @@
 //! - `lock` and `unlock` move coins in and out of a seat bond without creating
 //!   any. The bonds themselves are kept by `Seats`.
 
+use crate::codec::{Put, Reader};
 use crate::error::{Error, Result};
 use qwill_contracts::Address;
 use std::collections::BTreeMap;
@@ -178,6 +179,37 @@ impl Ledger {
         account.balance -= amount;
         self.put(who, account);
         Ok(())
+    }
+
+    /// Writes every account into a snapshot (`snapshot.rs`).
+    pub(crate) fn snapshot_write(&self, mut put: Put) -> Put {
+        put = put.u128(self.issued).u64(self.accounts.len() as u64);
+        for (who, account) in &self.accounts {
+            put = put.address(*who).u128(account.balance).u64(account.nonce);
+        }
+        put
+    }
+
+    /// Reads what `snapshot_write` wrote. Accounts must come in address
+    /// order, once each.
+    pub(crate) fn snapshot_read(reader: &mut Reader) -> Result<Self> {
+        let issued = reader.u128("issued")?;
+        let count = reader.u64("number of accounts")?;
+        let mut accounts = BTreeMap::new();
+        let mut last: Option<Address> = None;
+        for _ in 0..count {
+            let who = reader.address("account")?;
+            if last.is_some_and(|l| l >= who) {
+                return Err(Error::Malformed("accounts out of order"));
+            }
+            last = Some(who);
+            let account = Account {
+                balance: reader.u128("balance")?,
+                nonce: reader.u64("nonce")?,
+            };
+            accounts.insert(who, account);
+        }
+        Ok(Self { accounts, issued })
     }
 
     /// Destroys coins that were locked in a bond (the burned part of a

@@ -39,6 +39,7 @@ mod contract_api;
 mod json;
 mod media;
 pub use media::Settings as MediaSettings;
+mod snapshots;
 mod spaces;
 mod state;
 mod store;
@@ -85,6 +86,8 @@ pub struct Options {
     pub quiet: bool,
     /// Keep the chain in this directory and pick up where it left off.
     pub data: Option<std::path::PathBuf>,
+    /// Slots between snapshots (`None`: `snapshots::EVERY`).
+    pub snapshot_every: Option<u64>,
     /// The address to listen on: 127.0.0.1 unless told otherwise.
     pub listen: std::net::IpAddr,
     /// Who else may reach the node (`--public` and friends).
@@ -267,25 +270,60 @@ fn run_node(
         },
         None => (config.clone(), None),
     };
-    let net = match Devnet::new(&config) {
-        Ok(net) => net,
-        Err(e) => return fail(e.to_string()),
-    };
-    let mut node = Node::new(net, options.quiet, options.pace_ms, options.limit);
-    // With `--data`, the explorer's index lives next to the journal.
-    if let Some(dir) = &options.data {
-        match explorer::Explorer::open(Some(dir)) {
-            Ok(explorer) => node.explorer = explorer,
-            Err(e) => return fail(e),
+    // With `--data`, the newest save (if it fits the journal) spares
+    // replaying everything before it (see `snapshots.rs`).
+    let mut resumed = None;
+    let mut save_note = None;
+    if let (Some(dir), Some(opened)) = (&options.data, &opened) {
+        match snapshots::load(dir, &config, &opened.inputs) {
+            Ok(found) => resumed = found,
+            Err(why) => {
+                save_note = Some(format!(
+                    "qwill devnet: not starting from {} ({why}); replaying the whole journal\n",
+                    dir.join(snapshots::FILE).display()
+                ));
+            }
         }
     }
+    let (net, explorer, skip) = match resumed {
+        Some((net, explorer, saved)) => (net, Some(explorer), Some(saved)),
+        None => match Devnet::new(&config) {
+            Ok(net) => (net, None, None),
+            Err(e) => return fail(e.to_string()),
+        },
+    };
+    let mut node = Node::new(net, options.quiet, options.pace_ms, options.limit);
+    node.save_every = options.snapshot_every.unwrap_or(snapshots::EVERY);
+    // With `--data`, the explorer's index lives next to the journal.
+    match (explorer, &options.data) {
+        (Some(explorer), _) => node.explorer = explorer,
+        (None, Some(dir)) => match explorer::Explorer::open(Some(dir)) {
+            Ok(explorer) => node.explorer = explorer,
+            Err(e) => return fail(e),
+        },
+        (None, None) => {}
+    }
     let mut banner = node.banner(&config);
+    banner.push_str(save_note.as_deref().unwrap_or(""));
     if let Some(opened) = opened {
         let began = Instant::now();
-        let slots = match node.replay(&opened.inputs) {
+        let from = match &skip {
+            Some(saved) => {
+                node.resumed_from(saved);
+                saved.inputs as usize
+            }
+            None => 0,
+        };
+        let slots = match node.replay(&opened.inputs[from..]) {
             Ok(slots) => slots,
             Err(e) => return fail(e),
         };
+        if let Some(saved) = &skip {
+            banner.push_str(&format!(
+                "qwill devnet: started from the snapshot at slot {}\n",
+                saved.slot
+            ));
+        }
         let path = opened.store.path().display().to_string();
         node.store = Some(opened.store);
         if let Some(theirs) = opened.overridden {
@@ -321,6 +359,9 @@ fn run_node(
             Err(RecvTimeoutError::Disconnected) => return,
         };
         persist_or_stop(&mut node, stepped);
+        if stepped {
+            node.maybe_save();
+        }
         shared.publish(node.version);
         for line in node.take_outbox() {
             if printing && !emit(&line) {
@@ -387,6 +428,20 @@ fn route(stream: &mut TcpStream, shared: &Shared, request: &Request) -> std::io:
             None => stopped(stream),
         },
         ("GET", "/api/events") => events(stream, shared),
+        ("GET", "/api/snapshot") => match shared.ask(|node| node.served_snapshot()) {
+            Some(bytes) => http::respond_with(
+                stream,
+                200,
+                "application/octet-stream",
+                &bytes,
+                &http::app_csp(),
+                &[(
+                    "Content-Disposition",
+                    "attachment; filename=\"qwill.snapshot\"",
+                )],
+            ),
+            None => stopped(stream),
+        },
         ("POST", "/api/media/upload") => media::upload(stream, &shared.media, request, |cid| {
             shared.ask(move |node| media::known(node, &cid))
         }),

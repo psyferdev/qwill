@@ -57,6 +57,9 @@ qwill devnet [options]       start a devnet and watch it
   --data DIR         with --serve: keep the chain in DIR (DIR/journal.log) and pick
                      up where it left off next time. The journal's settings win
                      over the ones given here.
+  --snapshot-every N with --serve: save the whole state every N slots (default 1,000),
+                     so a restart replays only the journal after it; also what
+                     GET /api/snapshot serves (`qwill snapshot fetch`)
 
 Public node (see docs/deploy.md):
   --public           serve a chain other people use: the node signs for nobody
@@ -114,6 +117,8 @@ struct Options {
     pace_given: bool,
     /// Whether `--key-height` was given (a public node defaults to the longest).
     key_height_given: bool,
+    /// Slots between snapshots (`--snapshot-every`).
+    snapshot_every: Option<u64>,
 }
 
 pub fn run(args: &[String]) -> Result<ExitCode> {
@@ -142,6 +147,7 @@ pub fn run(args: &[String]) -> Result<ExitCode> {
                 limit: (options.slots_given && options.slots > 0).then_some(options.slots),
                 quiet: options.quiet,
                 data: options.data.clone(),
+                snapshot_every: options.snapshot_every,
                 listen: options.listen,
                 access: node::Access {
                     public: options.public,
@@ -246,6 +252,7 @@ fn parse(args: &[String]) -> Result<Option<Options>> {
         ipfs_gateway: None,
         pace_given: false,
         key_height_given: false,
+        snapshot_every: None,
     };
 
     let mut args = args.iter();
@@ -273,6 +280,13 @@ fn parse(args: &[String]) -> Result<Option<Options>> {
                 options.key_height_given = true;
             }
             "--unbond-epochs" => options.unbond_epochs = value("epochs, 0 for instant")?.parse()?,
+            "--snapshot-every" => {
+                let every: u64 = value("slots")?.parse()?;
+                if every == 0 {
+                    return Err("--snapshot-every needs at least 1 slot".into());
+                }
+                options.snapshot_every = Some(every);
+            }
             "--network" => {
                 let name = args.next().ok_or("--network needs testnet or mainnet")?;
                 options.network = Network::parse(name)

@@ -35,7 +35,9 @@
 //!   with the same care as a key file.
 //! - **A cut-off last line is ignored**, so a crash in the middle of a write
 //!   loses at most that one input.
-//! - **Not built yet:** snapshots. Replay time grows with the chain's age.
+//! - **Snapshots shorten the replay:** a node starts from its newest save
+//!   (`Devnet::save`) and replays only the lines after it. The journal stays
+//!   the full record.
 
 use crate::devnet::Config;
 use crate::error::{Error, Result};

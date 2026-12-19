@@ -69,6 +69,7 @@ pub fn handle(node: &mut Node, request: &Request) -> Option<Reply> {
         ("POST", "/api/submit") => submit(node, request),
         ("GET", "/api/account") => account_info(node, request),
         ("GET", "/api/runtime") => runtime_info(node),
+        ("GET", "/api/snapshot/info") => node.snapshot_info(),
         ("GET", "/api/spaces") => spaces::list(node, request),
         ("GET", "/api/space") => spaces::one(node, request),
         ("GET", "/api/space/files") => spaces::files(node, request),

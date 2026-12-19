@@ -20,6 +20,7 @@
 //! - **Determinism.** A fresh `qwill-rv` machine per call, a fixed memory
 //!   size and gas limit, and host answers that depend only on chain state.
 
+use crate::codec::{Put, Reader};
 use crate::contracts::Registry;
 use crate::error::{Error, Result};
 use crate::hash::{shake, Hash};
@@ -751,6 +752,80 @@ pub struct Upgrades {
 }
 
 impl Upgrades {
+    /// Writes the vote into a snapshot (`snapshot.rs`).
+    pub(crate) fn snapshot_write(&self, mut put: Put) -> Put {
+        match &self.open {
+            Some(p) => {
+                put = put
+                    .byte(1)
+                    .bytes(p.runtime.code())
+                    .address(p.proposer)
+                    .u64(p.proposed_at)
+                    .u32(p.approvals.len() as u32);
+                for who in &p.approvals {
+                    put = put.address(*who);
+                }
+                put = crate::seats::put_opt(put, p.activates_at);
+            }
+            None => put = put.byte(0),
+        }
+        put = put.u64(self.history.len() as u64);
+        for a in &self.history {
+            put = put.u64(a.slot).raw(&a.hash).u32(a.version);
+        }
+        put = put.u64(self.cooling.len() as u64);
+        for (who, until) in &self.cooling {
+            put = put.address(*who).u64(*until);
+        }
+        put
+    }
+
+    /// Reads what `snapshot_write` wrote. A proposed runtime is loaded (and
+    /// so checked) again.
+    pub(crate) fn snapshot_read(reader: &mut Reader) -> Result<Self> {
+        let open = match reader.byte("open proposal")? {
+            0 => None,
+            1 => {
+                let runtime = Runtime::load(&reader.bytes("proposed runtime")?)?;
+                let proposer = reader.address("proposer")?;
+                let proposed_at = reader.u64("proposal slot")?;
+                let count = reader.u32("number of approvals")?;
+                let mut approvals = BTreeSet::new();
+                for _ in 0..count {
+                    approvals.insert(reader.address("approval")?);
+                }
+                Some(Proposal {
+                    runtime,
+                    proposer,
+                    proposed_at,
+                    approvals,
+                    activates_at: crate::seats::read_opt(reader, "activation slot")?,
+                })
+            }
+            _ => return Err(Error::Malformed("open proposal")),
+        };
+        let count = reader.u64("number of activations")?;
+        let mut history = Vec::new();
+        for _ in 0..count {
+            history.push(Activation {
+                slot: reader.u64("activation slot")?,
+                hash: reader.take_array::<32>("runtime hash")?,
+                version: reader.u32("runtime version")?,
+            });
+        }
+        let count = reader.u64("number of cooling proposers")?;
+        let mut cooling = BTreeMap::new();
+        for _ in 0..count {
+            let who = reader.address("cooling proposer")?;
+            cooling.insert(who, reader.u64("cooling until")?);
+        }
+        Ok(Self {
+            open,
+            history,
+            cooling,
+        })
+    }
+
     /// State-root leaves: the open proposal, every activation, and every
     /// proposer cooling off.
     pub(crate) fn state_leaves(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
