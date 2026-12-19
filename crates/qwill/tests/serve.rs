@@ -889,6 +889,32 @@ fn the_explorer_follows_tokens_validators_and_epochs() {
     assert!(epochs.contains("\"current\":true"), "{epochs}");
     let (status, _) = get(&node, "/api/explorer/skips");
     assert_eq!(status, 200);
+
+    // Over time: this hour holds the blocks, the token and its transfers.
+    let (status, series) = get(&node, "/api/explorer/series?bucket=hour&points=3");
+    assert_eq!(status, 200, "{series}");
+    // (Summed over the points, so a run that crosses an hour still passes.)
+    let sum = |key: &str| -> u64 {
+        series
+            .split(&format!("\"{key}\":"))
+            .skip(1)
+            .filter_map(|rest| rest.split([',', '}']).next()?.parse::<u64>().ok())
+            .sum()
+    };
+    assert!(sum("blocks") > 0, "{series}");
+    assert_eq!(sum("new_tokens"), 1, "{series}");
+    assert_eq!(sum("token_transfers"), 2, "{series}");
+    assert_eq!(series.matches("\"start_ms\"").count(), 3, "{series}");
+    let (status, _) = get(&node, "/api/explorer/series?bucket=week");
+    assert_eq!(status, 400);
+
+    // Fees: the fixed schedule and what was paid.
+    let (_, fees) = get(&node, "/api/explorer/fees");
+    assert!(fees.contains("\"base\":\"1000\""), "{fees}");
+    assert!(fees.contains("\"kind\":\"call\""), "{fees}");
+    let (status, pending) = get(&node, "/api/explorer/pending");
+    assert_eq!(status, 200, "{pending}");
+    assert!(pending.contains("\"max\":500"), "{pending}");
 }
 
 fn decode(text: &str) -> Vec<u8> {

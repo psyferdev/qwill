@@ -221,8 +221,8 @@ export async function home() {
         ["Accounts", group(st.accounts)],
         ["Contracts", group(st.contracts)],
         ["Tokens", st.tokens !== undefined ? h("a", { href: "/tokens" }, group(st.tokens)) : null],
-        ["Fees paid", money(st.fees_total)],
-        ["Supply", money(s.chain.issued)],
+        ["Fees paid", h("span", {}, money(st.fees_total), " · ", h("a", { href: "/fees" }, "fee tracker"))],
+        ["Supply", h("span", {}, money(s.chain.issued), " · ", h("a", { href: "/holders" }, "holders"))],
       ]),
     );
     fill(
@@ -261,7 +261,7 @@ export async function home() {
       epochEl,
       ribbonEl,
     ),
-    section("The chain now", vitals),
+    section("The chain now", vitals, h("p", { class: "more" }, h("a", { href: "/charts" }, "Charts"), " · ", h("a", { href: "/pending" }, "Pending transactions"), " · ", h("a", { href: "/validators" }, "Validators"))),
     h(
       "div",
       { class: "two" },

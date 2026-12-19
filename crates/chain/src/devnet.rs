@@ -381,6 +381,11 @@ impl Devnet {
         self.mempool.len()
     }
 
+    /// The transactions waiting for a block, in the order they arrived.
+    pub fn pending(&self) -> &[Tx] {
+        &self.mempool
+    }
+
     // ── Accounts people can use ─────────────────────────────────────────
     /// Makes a wallet: an account with no vote key, for sending and holding.
     /// Names are 1 to 16 letters, digits, `-` or `_`, and unique among all

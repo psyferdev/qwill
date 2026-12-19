@@ -10,6 +10,7 @@ import * as nodeApi from "./node.js";
 import * as wallet from "./wallet.js";
 import * as pages from "./pages.js";
 import * as chain from "./chain.js";
+import * as stats from "./stats.js";
 import { setCoin, short } from "./format.js";
 
 nodeApi.adoptFromLocation();
@@ -31,6 +32,9 @@ const ROUTES = [
   [/^\/validator\/([^/]+)$/, ([who]) => chain.validator(decodeURIComponent(who))],
   [/^\/epochs$/, (_, q) => chain.epochs(q)],
   [/^\/skipped$/, (_, q) => chain.skipped(q)],
+  [/^\/charts$/, (_, q) => stats.charts(q)],
+  [/^\/fees$/, () => stats.fees()],
+  [/^\/pending$/, () => stats.pending()],
   [/^\/settings$/, () => pages.settings()],
   [/^\/search$/, (_, q) => pages.search(q.get("q") || "")],
 ];
@@ -79,8 +83,8 @@ const NAV = [
   ["/txs", "Transactions"],
   ["/tokens", "Tokens"],
   ["/validators", "Validators"],
+  ["/charts", "Charts"],
   ["/contracts", "Contracts"],
-  ["/holders", "Holders"],
 ];
 
 const navLinks = NAV.map(([href, text]) => h("a", { href, "data-nav": href }, text));

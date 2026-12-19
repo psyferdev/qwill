@@ -211,6 +211,23 @@ pub struct EpochRec {
     pub last_ms: u64,
 }
 
+/// What one stretch of time (an hour, a day) added up to.
+#[derive(Default, Clone)]
+pub struct BucketRec {
+    pub blocks: u64,
+    pub skipped: u64,
+    pub txs: u64,
+    pub fees: u128,
+    pub minted: u128,
+    pub gas: u64,
+    /// Accounts a transaction was about.
+    pub active: u64,
+    /// Accounts seen for the first time.
+    pub new_accounts: u64,
+    pub token_transfers: u64,
+    pub new_tokens: u64,
+}
+
 /// One `Log` event found by `Index::logs`.
 pub struct LogHit {
     pub seq: u64,
@@ -811,6 +828,100 @@ impl Index {
             Ok(epochs)
         };
         run().unwrap_or_default()
+    }
+
+    // ── Over time ───────────────────────────────────────────────────────
+    /// Totals per `bucket_ms` of block time (skipped slots by when this node
+    /// played them), from `since_ms` on, keyed by bucket number
+    /// (`time_ms / bucket_ms`).
+    pub fn buckets(
+        &self,
+        bucket_ms: u64,
+        since_ms: u64,
+    ) -> std::collections::BTreeMap<u64, BucketRec> {
+        let mut out: std::collections::BTreeMap<u64, BucketRec> = std::collections::BTreeMap::new();
+        let (b, since) = (int(bucket_ms.max(1)), int(since_ms));
+        let run = |out: &mut std::collections::BTreeMap<u64, BucketRec>| -> Sql<()> {
+            let mut blocks = self.db.prepare_cached(
+                "SELECT time_ms / ?1, count(*), sum(tx_count), sum(fees), sum(minted), sum(gas)
+                 FROM blocks WHERE time_ms >= ?2 GROUP BY 1",
+            )?;
+            let rows = blocks.query_map(params![b, since], |r| {
+                Ok((
+                    r.get::<_, i64>(0)? as u64,
+                    r.get::<_, i64>(1)? as u64,
+                    r.get::<_, i64>(2)? as u64,
+                    r.get::<_, i64>(3)? as u128,
+                    r.get::<_, i64>(4)? as u128,
+                    r.get::<_, i64>(5)? as u64,
+                ))
+            })?;
+            for row in rows {
+                let (k, blocks, txs, fees, minted, gas) = row?;
+                let e = out.entry(k).or_default();
+                (e.blocks, e.txs, e.fees, e.minted, e.gas) = (blocks, txs, fees, minted, gas);
+            }
+            // The rest are plain counts per bucket.
+            for (sql, set) in [
+                (
+                    "SELECT seen_ms / ?1, count(*) FROM skips WHERE seen_ms >= ?2 GROUP BY 1",
+                    (|e: &mut BucketRec, n| e.skipped = n) as fn(&mut BucketRec, u64),
+                ),
+                (
+                    "SELECT t.time_ms / ?1, count(DISTINCT a.address) FROM address_txs a
+                     JOIN txs t ON t.seq = a.seq WHERE t.time_ms >= ?2 GROUP BY 1",
+                    |e, n| e.active = n,
+                ),
+                (
+                    "SELECT t.time_ms / ?1, count(*) FROM
+                       (SELECT min(seq) AS first FROM address_txs GROUP BY address) f
+                     JOIN txs t ON t.seq = f.first WHERE t.time_ms >= ?2 GROUP BY 1",
+                    |e, n| e.new_accounts = n,
+                ),
+                (
+                    "SELECT t.time_ms / ?1, count(*) FROM token_transfers x
+                     JOIN txs t ON t.seq = x.seq WHERE t.time_ms >= ?2 GROUP BY 1",
+                    |e, n| e.token_transfers = n,
+                ),
+                (
+                    "SELECT t.time_ms / ?1, count(*) FROM tokens k
+                     JOIN txs t ON t.seq = k.first_seq WHERE t.time_ms >= ?2 GROUP BY 1",
+                    |e, n| e.new_tokens = n,
+                ),
+            ] {
+                let mut statement = self.db.prepare_cached(sql)?;
+                let rows = statement.query_map(params![b, since], |r| {
+                    Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
+                })?;
+                for row in rows {
+                    let (k, n) = row?;
+                    set(out.entry(k).or_default(), n);
+                }
+            }
+            Ok(())
+        };
+        if let Err(e) = run(&mut out) {
+            eprintln!("qwill: the explorer index could not add up its history: {e}");
+        }
+        out
+    }
+
+    /// The first block's time, if there is a block.
+    pub fn first_block_ms(&self) -> Option<u64> {
+        self.db
+            .prepare_cached("SELECT min(time_ms) FROM blocks")
+            .and_then(|mut s| s.query_row([], |r| r.get::<_, Option<i64>>(0)))
+            .ok()
+            .flatten()
+            .map(|t| t as u64)
+    }
+
+    /// New coins minted in blocks at or after `since_ms` (for the supply line).
+    pub fn minted_since(&self, since_ms: u64) -> u128 {
+        self.db
+            .prepare_cached("SELECT coalesce(sum(minted), 0) FROM blocks WHERE time_ms >= ?1")
+            .and_then(|mut s| s.query_row(params![int(since_ms)], |r| r.get::<_, i64>(0)))
+            .map_or(0, |n| n as u128)
     }
 
     // ── Tokens ──────────────────────────────────────────────────────────

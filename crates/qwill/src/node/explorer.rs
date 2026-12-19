@@ -35,7 +35,8 @@ use super::json::{array, Obj};
 use super::state::Node;
 use qwill_chain::{
     epoch_of, spaces_address, Chain, Coin, Finalized, Hash, SlotReport, SlotResult, TxKind,
-    TxOutcome, TxReport, FEE_POOL, MAX_TXS_PER_BLOCK, SLOTS_PER_EPOCH, SLOT_SECONDS,
+    TxOutcome, TxReport, BLOCK_GAS_LIMIT, FEE_BASE, FEE_PER_DEPLOY_BYTE, FEE_PER_GAS, FEE_POOL,
+    MAX_TXS_PER_BLOCK, MAX_TX_GAS, SLOTS_PER_EPOCH, SLOT_SECONDS,
 };
 use qwill_contracts::Address;
 use std::collections::VecDeque;
@@ -96,6 +97,20 @@ impl Explorer {
             fees_total: 0,
             gas_total: 0,
         }
+    }
+
+    /// Over the recent window: slots, and how full final blocks were by
+    /// transaction count and by gas (permille).
+    pub fn recent_fill(&self) -> (u64, u64, u64) {
+        let finals: Vec<&Sample> = self.window.iter().filter(|s| s.finalized).collect();
+        let txs: u64 = finals.iter().map(|s| s.txs as u64).sum();
+        let gas: u64 = finals.iter().map(|s| s.gas).sum();
+        let n = finals.len() as u64;
+        (
+            self.window.len() as u64,
+            permille(txs, n * MAX_TXS_PER_BLOCK as u64),
+            permille(gas, n.saturating_mul(BLOCK_GAS_LIMIT)),
+        )
     }
 
     /// Many slots are coming at once (a journal replay): write them together.
@@ -1328,6 +1343,267 @@ fn page(request: &Request) -> Result<usize, String> {
         .map(|p| p.min(100_000))
 }
 
+// ── Charts, fees, pending ───────────────────────────────────────────────
+impl Node {
+    /// `GET /api/explorer/series?bucket=hour|day&points=N`: what each hour
+    /// (or day) of block time added up to, oldest first, empty stretches
+    /// included, ending with the one under way.
+    fn explorer_series(&self, request: &Request) -> Reply {
+        let bucket_ms: u64 = match request.param("bucket").unwrap_or("hour") {
+            "hour" => 3_600_000,
+            "day" => 86_400_000,
+            _ => return Err("`bucket` is hour or day".to_string()),
+        };
+        let points: u64 = request
+            .param("points")
+            .map_or(Ok(48), |p| p.parse::<u64>().map_err(|_| bad("points")))?
+            .clamp(2, 400);
+        let now = now_ms();
+        let last = now / bucket_ms;
+        let first = last.saturating_sub(points - 1);
+        let index = &self.explorer.index;
+        let found = index.buckets(bucket_ms, first * bucket_ms);
+        // Supply at the end of each bucket: what is issued now, less what
+        // was minted after it.
+        let issued = self.net.chain().ledger.issued_of(Coin::Native);
+        let mut after: u128 = index.minted_since(first * bucket_ms);
+        let empty = super::index::BucketRec::default();
+        // Before the first block there was no chain, so no supply to show.
+        let born = index.first_block_ms().unwrap_or(u64::MAX);
+        let mut out = Vec::new();
+        for k in first..=last {
+            let b = found.get(&k).unwrap_or(&empty);
+            after = after.saturating_sub(b.minted);
+            let played = b.blocks + b.skipped;
+            out.push(
+                Obj::new()
+                    .num("start_ms", k * bucket_ms)
+                    .num("blocks", b.blocks)
+                    .num("skipped", b.skipped)
+                    .num("txs", b.txs)
+                    .big("fees", b.fees)
+                    .big("minted", b.minted)
+                    .big(
+                        "supply",
+                        if (k + 1) * bucket_ms <= born {
+                            0
+                        } else {
+                            issued.saturating_sub(after)
+                        },
+                    )
+                    .num("gas", b.gas)
+                    .num("active", b.active)
+                    .num("new_accounts", b.new_accounts)
+                    .num("token_transfers", b.token_transfers)
+                    .num("new_tokens", b.new_tokens)
+                    .num(
+                        "fill_permille",
+                        permille(b.txs, b.blocks * MAX_TXS_PER_BLOCK as u64),
+                    )
+                    .num(
+                        "gas_fill_permille",
+                        permille(b.gas, b.blocks.saturating_mul(BLOCK_GAS_LIMIT)),
+                    )
+                    .num("finality_permille", permille(b.blocks, played))
+                    .finish(),
+            );
+        }
+        Ok(Obj::new()
+            .flag("ok", true)
+            .num("bucket_ms", bucket_ms)
+            .num("now_ms", now)
+            .raw("points", &array(out))
+            .finish())
+    }
+
+    /// `GET /api/explorer/fees`: what sending costs, what recent
+    /// transactions paid, and how full blocks are.
+    fn explorer_fees(&self, _request: &Request) -> Reply {
+        let recent = self.explorer.index.txs_before(u64::MAX, 500, None);
+        let mut by_kind: std::collections::BTreeMap<&str, Vec<u128>> = Default::default();
+        for tx in &recent {
+            if tx.report.fee > 0 {
+                by_kind
+                    .entry(kind_name(&tx.report.kind))
+                    .or_default()
+                    .push(tx.report.fee);
+            }
+        }
+        let paid = array(by_kind.into_iter().map(|(kind, mut fees)| {
+            fees.sort_unstable();
+            let total: u128 = fees.iter().sum();
+            Obj::new()
+                .str("kind", kind)
+                .num("count", fees.len() as u64)
+                .big("median", fees[fees.len() / 2])
+                .big("average", total / fees.len() as u128)
+                .big("lowest", fees[0])
+                .big("highest", fees[fees.len() - 1])
+                .finish()
+        }));
+        let stats = &self.explorer;
+        let window = stats.recent_fill();
+        Ok(Obj::new()
+            .flag("ok", true)
+            .raw(
+                "schedule",
+                &Obj::new()
+                    .big("base", FEE_BASE)
+                    .big("per_gas", FEE_PER_GAS)
+                    .big("per_deploy_byte", FEE_PER_DEPLOY_BYTE)
+                    .num("max_tx_gas", MAX_TX_GAS)
+                    .num("block_gas_limit", BLOCK_GAS_LIMIT)
+                    .num("max_txs_per_block", MAX_TXS_PER_BLOCK as u64)
+                    .flag("market", false)
+                    .finish(),
+            )
+            .raw("examples", &self.fee_examples())
+            .num("sampled", recent.len() as u64)
+            .raw("paid", &paid)
+            .num("recent_slots", window.0)
+            .num("recent_fill_permille", window.1)
+            .num("recent_gas_fill_permille", window.2)
+            .num("pending", self.net.mempool_len() as u64)
+            .num("pending_max", qwill_chain::MAX_MEMPOOL as u64)
+            .finish())
+    }
+
+    /// What common transactions cost, measured rather than guessed: a token
+    /// made by a dry run of the factory, token transfers from what recent ones
+    /// paid. A transfer's fee is fixed; a deploy's depends on its code.
+    fn fee_examples(&self) -> String {
+        let mut out = vec![Obj::new()
+            .str("what", "A transfer")
+            .big("fee", FEE_BASE)
+            .str("how", "fixed")
+            .finish()];
+        // The transactions behind the latest token transfers (a transfer
+        // call moves one; a mint or a factory call is something else).
+        let index = &self.explorer.index;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut token_moves: Vec<u128> = index
+            .token_transfers(None, None, u64::MAX, 200)
+            .iter()
+            .filter(|x| !x.from.is_zero() && !x.to.is_zero() && seen.insert(x.seq))
+            .filter_map(|x| index.tx(x.seq))
+            .filter(|tx| match &tx.report.kind {
+                TxKind::Call { input, .. } => {
+                    input.first() == Some(&qwill_contracts::method::TRANSFER)
+                }
+                _ => false,
+            })
+            .map(|tx| tx.report.fee)
+            .collect();
+        if !token_moves.is_empty() {
+            token_moves.sort_unstable();
+            out.push(
+                Obj::new()
+                    .str("what", "A token transfer")
+                    .big("fee", token_moves[token_moves.len() / 2])
+                    .str("how", &format!("median of the last {}", token_moves.len()))
+                    .finish(),
+            );
+        }
+        let chain = self.net.chain();
+        let create = qwill_contracts::Writer::new()
+            .byte(qwill_contracts::tokens_method::CREATE)
+            .bytes(b"Example Token")
+            .bytes(b"EXAMPLE")
+            .byte(6)
+            .amount(1_000_000_000_000)
+            .finish();
+        if let Ok(ran) = chain.contracts.dry_run(
+            qwill_chain::tokens_address(),
+            Address([1; qwill_contracts::ADDRESS_LEN]),
+            chain.next_slot(),
+            MAX_TX_GAS,
+            &create,
+        ) {
+            if ran.result.is_ok() {
+                out.push(
+                    Obj::new()
+                        .str("what", "Making a token")
+                        .big("fee", FEE_BASE + FEE_PER_GAS * u128::from(ran.gas_used))
+                        .str("how", &format!("measured now: {} gas", ran.gas_used))
+                        .finish(),
+                );
+            }
+        }
+        out.push(
+            Obj::new()
+                .str("what", "Deploying a 16 KB contract")
+                .big("fee", FEE_BASE + FEE_PER_DEPLOY_BYTE * 16_384)
+                .str("how", "plus the gas its setup uses")
+                .finish(),
+        );
+        array(out)
+    }
+
+    /// `GET /api/explorer/pending`: transactions waiting for a block, in the
+    /// order they arrived (the order a proposer takes them in).
+    fn explorer_pending(&self, request: &Request) -> Reply {
+        let chain = self.net.chain();
+        let want = limit(request).max(1);
+        let all = self.net.pending();
+        let list = all.iter().take(want).map(|tx| {
+            let mut out = Obj::new().str("id", &hex(&tx.id()));
+            match tx {
+                qwill_chain::Tx::Announce(_) => out.str("kind", "announcement").finish(),
+                qwill_chain::Tx::Signed(signed) => {
+                    out = match signed.sender(chain.chain_id()) {
+                        Ok(from) => out.raw("from", &self.party(from)),
+                        Err(_) => out.raw("from", "null"),
+                    };
+                    out = out
+                        .num("nonce", signed.nonce)
+                        .big("fee_cap", qwill_chain::fee_cap(&signed.body));
+                    match &signed.body {
+                        qwill_chain::Body::Transfer { to, amount, coin } => out
+                            .str("kind", "transfer")
+                            .str("coin", coin.symbol())
+                            .raw("to", &self.party(*to))
+                            .big("amount", *amount),
+                        qwill_chain::Body::Call {
+                            contract,
+                            gas_limit,
+                            ..
+                        }
+                        | qwill_chain::Body::CallWith {
+                            contract,
+                            gas_limit,
+                            ..
+                        } => out
+                            .str("kind", "call")
+                            .raw("to", &self.party(*contract))
+                            .num("gas_limit", *gas_limit),
+                        qwill_chain::Body::Deploy {
+                            gas_limit, code, ..
+                        } => out
+                            .str("kind", "deploy")
+                            .num("bytes", code.len() as u64)
+                            .num("gas_limit", *gas_limit),
+                        qwill_chain::Body::Leave => out.str("kind", "leave"),
+                        qwill_chain::Body::ProposeRuntime { code } => out
+                            .str("kind", "propose_runtime")
+                            .num("bytes", code.len() as u64),
+                        qwill_chain::Body::ApproveRuntime { .. } => {
+                            out.str("kind", "approve_runtime")
+                        }
+                    }
+                    .finish()
+                }
+            }
+        });
+        Ok(Obj::new()
+            .flag("ok", true)
+            .num("count", all.len() as u64)
+            .num("max", qwill_chain::MAX_MEMPOOL as u64)
+            .num("next_slot", chain.next_slot())
+            .raw("txs", &array(list))
+            .finish())
+    }
+}
+
 fn need<'a>(request: &'a Request, key: &str) -> Result<&'a str, String> {
     request.param(key).ok_or_else(|| format!("missing `{key}`"))
 }
@@ -1357,6 +1633,9 @@ pub fn handle(node: &Node, request: &Request) -> Option<Reply> {
         "/api/explorer/validator" => node.explorer_validator(request),
         "/api/explorer/skips" => node.explorer_skips(request),
         "/api/explorer/epochs" => node.explorer_epochs(request),
+        "/api/explorer/series" => node.explorer_series(request),
+        "/api/explorer/fees" => node.explorer_fees(request),
+        "/api/explorer/pending" => node.explorer_pending(request),
         _ => return None,
     })
 }
