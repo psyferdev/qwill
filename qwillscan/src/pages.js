@@ -391,6 +391,17 @@ export async function tx(id) {
     ["Fee", t.fee !== undefined ? money(t.fee) : null],
     ["First slot", t.first_slot !== undefined ? group(t.first_slot) : null],
     ["Leaves at", t.leaves_at !== undefined ? group(t.leaves_at) : null],
+    ["Against", t.offender ? h("a", { class: "addr", href: `/validator/${t.offender.address}` }, t.offender.name || t.offender.address) : null],
+    ["Voted twice in", t.offense_slot !== undefined ? `slot ${group(t.offense_slot)}` : null],
+    ["Taken from the bond", t.taken !== undefined ? money(t.taken) : null],
+    ["To the proposer", t.paid !== undefined ? money(t.paid) : null],
+    ["Burned", t.burned !== undefined ? money(t.burned) : null],
+    [
+      "Also lost everything",
+      t.correlated?.length
+        ? h("span", { class: "stack" }, ...t.correlated.map((c) => h("span", {}, party(c.seat), ` ${money(c.amount)}`)))
+        : null,
+    ],
   ];
   const parts = [head("Transaction"), section(null, facts(rows))];
   if (t.kind === "call" && t.input !== undefined) parts.push(section("What it called", await describeInput(t.to.address, t.input)));

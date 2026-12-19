@@ -46,8 +46,10 @@ use crate::seats::Seats;
 use crate::settings::{
     BLOCK_GAS_LIMIT, JOIN_SLACK, MAINNET_SUPPLY, MAX_CLOCK_DRIFT_MS, MAX_SEATS,
     MAX_SERVED_FOR_POINTS, MAX_TXS_PER_BLOCK, MIN_SEATS, POINTS_PER_TX, POINTS_PROPOSE,
-    POINTS_VOTE, QUORUM_DEN, QUORUM_NUM, SLOTS_PER_EPOCH,
+    POINTS_VOTE, QUORUM_DEN, QUORUM_NUM, SLASH_CORRELATED_PERCENT, SLASH_DOUBLE_SIGN_PERCENT,
+    SLASH_FINDER_PERCENT, SLOTS_PER_EPOCH,
 };
+use crate::slashing::{self, Evidence};
 use crate::tx::{Body, SignedTx, Tx};
 use crate::votekeys::{Accepted, VoteKeys};
 use qwill_contracts::Address;
@@ -439,7 +441,35 @@ impl Chain {
                 }
                 Ok(())
             }
+            Tx::Evidence(evidence) => self.check_evidence(slot, evidence),
         }
+    }
+
+    /// Whether `evidence` would slash someone in a block at `slot`: two
+    /// genuine votes from one seat for two blocks in an earlier slot it could
+    /// vote in, and the seat not slashed yet (`slashing.rs`).
+    pub fn check_evidence(&self, slot: u64, evidence: &Evidence) -> Result<()> {
+        evidence.well_formed()?;
+        let (offender, offense) = (evidence.offender(), evidence.slot());
+        if offense >= slot {
+            return Err(Error::BadEvidence("the votes are not from an earlier slot"));
+        }
+        let seat = self.seats.get(offender).ok_or(Error::NoSeat(offender))?;
+        if seat.slashed_at.is_some() {
+            return Err(Error::AlreadySlashed(offender));
+        }
+        if !self.seats.active_at(offender, offense) {
+            return Err(Error::BadEvidence("the seat could not vote in that slot"));
+        }
+        for vote in [&evidence.a, &evidence.b] {
+            self.votekeys.verify_vote(
+                offender,
+                offense,
+                &vote_message(offender, offense, &vote.block),
+                &vote.signature,
+            )?;
+        }
+        Ok(())
     }
 
     /// Whether a signed transaction may go into a block at `slot`: the
@@ -718,7 +748,11 @@ impl Chain {
                 .cloned()
                 .expect("just recorded")
         });
-        let txs: Vec<TxReport> = block.txs.iter().map(|tx| self.apply(slot, tx)).collect();
+        let txs: Vec<TxReport> = block
+            .txs
+            .iter()
+            .map(|tx| self.apply(slot, block.proposer, tx))
+            .collect();
         let gas_used = txs.iter().map(|tx| gas_of(&tx.outcome)).sum();
         let fees: u128 = txs.iter().map(|tx| tx.fee).sum();
         // Points for serving transactions count only others' transactions
@@ -791,13 +825,76 @@ impl Chain {
     // ── Internals ───────────────────────────────────────────────────────
     /// Runs one transaction. Never fails the block: the result says what
     /// happened.
-    fn apply(&mut self, slot: u64, tx: &Tx) -> TxReport {
+    fn apply(&mut self, slot: u64, proposer: Address, tx: &Tx) -> TxReport {
         let mut report = match tx {
             Tx::Announce(bytes) => self.apply_announce(slot, bytes),
+            Tx::Evidence(evidence) => self.apply_evidence(slot, proposer, evidence),
             Tx::Signed(signed) => self.apply_signed(slot, signed),
         };
         report.id = tx.id();
         report
+    }
+
+    fn apply_evidence(&mut self, slot: u64, proposer: Address, evidence: &Evidence) -> TxReport {
+        let outcome = self
+            .slash(slot, proposer, evidence)
+            .unwrap_or_else(|error| TxOutcome::Rejected {
+                reason: error.to_string(),
+            });
+        TxReport {
+            id: Hash::default(),
+            sender: None,
+            kind: TxKind::Evidence {
+                offender: evidence.offender(),
+                slot: evidence.slot(),
+            },
+            outcome,
+            fee: 0,
+            calls: Vec::new(),
+        }
+    }
+
+    /// Slashes the seat `evidence` is against (see `slashing.rs`). Every
+    /// check comes first, so nothing changes if it fails.
+    fn slash(&mut self, slot: u64, proposer: Address, evidence: &Evidence) -> Result<TxOutcome> {
+        self.check_evidence(slot, evidence)?;
+        let (offender, offense) = (evidence.offender(), evidence.slot());
+        // Counted before the slash: the offender is in the set it was caught in.
+        let seats_then = self.validators(offense).len();
+        let taken = self
+            .seats
+            .slash(offender, offense, slot, SLASH_DOUBLE_SIGN_PERCENT)?;
+        let paid = slashing::percent_of(taken, SLASH_FINDER_PERCENT);
+        let burned = taken - paid;
+        self.ledger.unlock(proposer, paid)?;
+        self.ledger.retire(burned)?;
+
+        // More than a third caught within one window is an attack on
+        // finality: each of them loses the rest of its bond, all burned.
+        let near = self.seats.slashed_near(offense);
+        let mut correlated = Vec::new();
+        if near.len() * 3 > seats_then {
+            for (who, _) in near {
+                let more = self.seats.take(who, SLASH_CORRELATED_PERCENT);
+                if more > 0 {
+                    self.ledger.retire(more)?;
+                    correlated.push((who, more));
+                }
+            }
+        }
+        let leaves_at = self
+            .seats
+            .get(offender)
+            .and_then(|seat| seat.leaves_at)
+            .unwrap_or(slot);
+        Ok(TxOutcome::Slashed {
+            offender,
+            taken,
+            paid,
+            burned,
+            leaves_at,
+            correlated,
+        })
     }
 
     fn apply_announce(&mut self, slot: u64, bytes: &[u8]) -> TxReport {
@@ -1059,7 +1156,7 @@ pub const fn block_capacity() -> usize {
 pub fn tx_gas(tx: &Tx) -> u64 {
     match tx {
         Tx::Signed(signed) => signed.body.gas_asked(),
-        Tx::Announce(_) => 0,
+        Tx::Announce(_) | Tx::Evidence(_) => 0,
     }
 }
 

@@ -30,7 +30,7 @@
 
 use super::actions::{parse_address, Reply};
 use super::http::Request;
-use super::index::{BlockRec, Index, SkipRec, TokenRec, TransferRec, TxRec};
+use super::index::{BlockRec, Index, SkipRec, SlashRec, TokenRec, TransferRec, TxRec};
 use super::json::{array, Obj};
 use super::state::Node;
 use qwill_chain::{
@@ -242,6 +242,17 @@ fn involved(tx: &TxReport) -> Vec<Address> {
             }
         }
         (_, TxOutcome::Deployed { contract, .. }) => who.push(*contract),
+        (TxKind::Evidence { offender, .. }, outcome) => {
+            who.push(*offender);
+            if let TxOutcome::Slashed { correlated, .. } = outcome {
+                who.extend(
+                    correlated
+                        .iter()
+                        .map(|(seat, _)| *seat)
+                        .filter(|s| s != offender),
+                );
+            }
+        }
         _ => {}
     }
     who
@@ -326,6 +337,7 @@ fn kind_name(kind: &TxKind) -> &'static str {
         TxKind::Deploy { .. } => "deploy",
         TxKind::ProposeRuntime { .. } => "propose_runtime",
         TxKind::ApproveRuntime { .. } => "approve_runtime",
+        TxKind::Evidence { .. } => "evidence",
     }
 }
 
@@ -478,6 +490,9 @@ impl Node {
             }
             TxKind::ApproveRuntime { hash } => out.str("runtime", &hex(hash)),
             TxKind::Announce | TxKind::Leave => out,
+            TxKind::Evidence { offender, slot } => out
+                .raw("offender", &self.party(*offender))
+                .num("offense_slot", *slot),
         };
         match &report.outcome {
             TxOutcome::Ok {
@@ -506,6 +521,29 @@ impl Node {
             }
             TxOutcome::Rejected { reason } => out.str("reason", reason),
             TxOutcome::Moved => out,
+            TxOutcome::Slashed {
+                taken,
+                paid,
+                burned,
+                leaves_at,
+                correlated,
+                ..
+            } => {
+                let list: Vec<String> = correlated
+                    .iter()
+                    .map(|(who, amount)| {
+                        Obj::new()
+                            .raw("seat", &self.party(*who))
+                            .big("amount", *amount)
+                            .finish()
+                    })
+                    .collect();
+                out.big("taken", *taken)
+                    .big("paid", *paid)
+                    .big("burned", *burned)
+                    .num("leaves_at", *leaves_at)
+                    .raw("correlated", &array(list))
+            }
             TxOutcome::Proposed {
                 version,
                 approvals,
@@ -1354,6 +1392,9 @@ impl Node {
                 if let Some(leaves) = seat.leaves_at {
                     seat_json = seat_json.num("leaves_at", leaves);
                 }
+                if let Some(offense) = seat.slashed_at {
+                    seat_json = seat_json.num("slashed_at", offense);
+                }
                 if let Some(release) = chain.seats.release_at(who) {
                     seat_json = seat_json.num("release_at", release);
                 }
@@ -1425,9 +1466,14 @@ impl Node {
         let blocks = index.blocks_by(who, u64::MAX, 25);
         let missed = index.skips(Some(who), u64::MAX, 25);
         let rewards = index.rewards_of(who, u64::MAX, 25);
+        let slashes = index.slashes(Some(who), u64::MAX, 25);
         Ok(Obj::new()
             .flag("ok", true)
             .raw("validator", &self.validator_stats_json(who))
+            .raw(
+                "slashes",
+                &array(slashes.iter().map(|s| self.slash_json(s))),
+            )
             .raw(
                 "blocks",
                 &array(blocks.iter().map(|b| self.block_json(b, false))),
@@ -1458,6 +1504,46 @@ impl Node {
             .str("reason", &s.reason)
             .num("seen_ms", s.seen_ms)
             .finish()
+    }
+
+    fn slash_json(&self, s: &SlashRec) -> String {
+        Obj::new()
+            .num("seq", s.seq)
+            .raw("seat", &self.party(s.who))
+            .num("slot", s.slot)
+            .num("offense_slot", s.offense_slot)
+            .str(
+                "reason",
+                if s.correlated {
+                    "correlated"
+                } else {
+                    "double_vote"
+                },
+            )
+            .big("amount", s.amount)
+            .big("paid", s.paid)
+            .big("burned", s.amount - s.paid)
+            .str("tx", &hex(&s.tx))
+            .finish()
+    }
+
+    /// `GET /api/explorer/slashes?before=SEQ&limit=N`: every seat that lost
+    /// part of its bond, newest first.
+    fn explorer_slashes(&self, request: &Request) -> Reply {
+        let before = request.param("before").map_or(Ok(u64::MAX), |v| {
+            v.parse::<u64>().map_err(|_| bad("before"))
+        })?;
+        let want = limit(request);
+        let mut found = self.explorer.index.slashes(None, before, want + 1);
+        let more = found.len() > want;
+        found.truncate(want);
+        let total: u128 = found.iter().map(|s| s.amount - s.paid).sum();
+        Ok(Obj::new()
+            .flag("ok", true)
+            .flag("more", more)
+            .big("burned_shown", total)
+            .raw("slashes", &array(found.iter().map(|s| self.slash_json(s))))
+            .finish())
     }
 
     /// `GET /api/explorer/skips?before=SLOT&limit=N`: slots with no final block.
@@ -1734,6 +1820,11 @@ impl Node {
             let mut out = Obj::new().str("id", &hex(&tx.id()));
             match tx {
                 qwill_chain::Tx::Announce(_) => out.str("kind", "announcement").finish(),
+                qwill_chain::Tx::Evidence(evidence) => out
+                    .str("kind", "evidence")
+                    .raw("offender", &self.party(evidence.offender()))
+                    .num("offense_slot", evidence.slot())
+                    .finish(),
                 qwill_chain::Tx::Signed(signed) => {
                     out = match signed.sender(chain.chain_id()) {
                         Ok(from) => out.raw("from", &self.party(from)),
@@ -2027,6 +2118,7 @@ pub fn handle(node: &Node, request: &Request) -> Option<Reply> {
         "/api/explorer/validators" => node.explorer_validators(request),
         "/api/explorer/validator" => node.explorer_validator(request),
         "/api/explorer/skips" => node.explorer_skips(request),
+        "/api/explorer/slashes" => node.explorer_slashes(request),
         "/api/explorer/epochs" => node.explorer_epochs(request),
         "/api/explorer/series" => node.explorer_series(request),
         "/api/explorer/internal" => node.explorer_internal(request),

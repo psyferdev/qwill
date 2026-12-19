@@ -289,6 +289,44 @@ impl Log {
     /// Lines for vote keys and seats (announcements and leave requests),
     /// shown at the top level as `KEY`. They are rare, so they always show.
     fn key_note(&self, tx: &TxReport) -> Option<(&'static str, String)> {
+        if let TxOutcome::Slashed {
+            offender,
+            taken,
+            paid,
+            correlated,
+            leaves_at,
+            ..
+        } = &tx.outcome
+        {
+            let mut line = format!(
+                "{} was SLASHED for double voting: lost {} {COIN_SYMBOL} of its bond ({} to the proposer, the rest burned); it stops voting at slot {leaves_at}",
+                self.who(*offender),
+                show_coins(*taken),
+                show_coins(*paid),
+            );
+            if !correlated.is_empty() {
+                line.push_str(&format!(
+                    "; more than a third of the seats were caught together, so {} lost the rest of their bonds",
+                    correlated
+                        .iter()
+                        .map(|(who, _)| self.who(*who))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            return Some((RED, line));
+        }
+        if let (TxKind::Evidence { offender, .. }, TxOutcome::Rejected { reason }) =
+            (&tx.kind, &tx.outcome)
+        {
+            return Some((
+                RED,
+                format!(
+                    "evidence against {} was refused: {reason}",
+                    self.who(*offender)
+                ),
+            ));
+        }
         if !matches!(tx.kind, TxKind::Announce | TxKind::Leave) {
             return None;
         }
@@ -328,7 +366,7 @@ impl Log {
     fn describe(&self, tx: &TxReport) -> Option<String> {
         let sender = tx.sender.map_or("someone".to_string(), |a| self.who(a));
         let line = match (&tx.kind, &tx.outcome) {
-            (TxKind::Announce | TxKind::Leave, _) => return None,
+            (TxKind::Announce | TxKind::Leave | TxKind::Evidence { .. }, _) => return None,
             (TxKind::Transfer { coin, to, amount }, TxOutcome::Moved) => {
                 let shown = format!("{} {}", show_coins(*amount), coin.symbol());
                 format!("{sender} sent {shown} to {}", self.who(*to))
@@ -386,6 +424,9 @@ impl Log {
             TxKind::Deploy { bytes } => format!("deploy of {bytes} bytes"),
             TxKind::ProposeRuntime { bytes, .. } => format!("runtime proposal ({bytes} bytes)"),
             TxKind::ApproveRuntime { .. } => "runtime approval".to_string(),
+            TxKind::Evidence { offender, .. } => {
+                format!("evidence against {}", self.who(*offender))
+            }
         }
     }
 

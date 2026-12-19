@@ -62,4 +62,5 @@ export const KINDS = {
   deploy: "Deploy",
   announcement: "Vote key",
   leave: "Leave seat",
+  evidence: "Slashing evidence",
 };

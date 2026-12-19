@@ -1373,3 +1373,34 @@ fn qw41_a_second_host_or_length_header_is_refused() {
     );
     assert_eq!(status, 400, "{body}");
 }
+
+#[test]
+fn a_double_vote_is_slashed_and_shown() {
+    let node = start(&[]);
+    wait_for(&node, "a slot", |s| s.contains("\"result\":\"final\""));
+    let (status, body) = post(&node, "/api/double-vote?validator=bob");
+    assert_eq!(status, 200, "{body}");
+    assert!(first(&body, "evidence").len() > 100, "{body}");
+    let (status, _) = post(&node, "/api/double-vote?validator=bob");
+    assert_eq!(status, 400, "a seat is slashed once");
+
+    let mut slashes = String::new();
+    for _ in 0..200 {
+        slashes = get(&node, "/api/explorer/slashes").1;
+        if slashes.contains("double_vote") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(slashes.contains("\"reason\":\"double_vote\""), "{slashes}");
+    assert!(slashes.contains("\"burned\":\""), "{slashes}");
+    let tx = first(&slashes, "tx");
+    let (_, details) = get(&node, &format!("/api/explorer/tx?id={tx}"));
+    assert!(details.contains("\"kind\":\"evidence\""), "{details}");
+    assert!(details.contains("\"taken\":\""), "{details}");
+    let (_, bob) = get(&node, "/api/explorer/validator?address=bob");
+    assert!(bob.contains("\"slashed_at\":"), "{bob}");
+    assert!(bob.contains("\"slashes\":[{"), "{bob}");
+    let (_, state) = get(&node, "/api/state");
+    assert!(state.contains("SLASHED"), "the log says so");
+}

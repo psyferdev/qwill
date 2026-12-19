@@ -70,6 +70,9 @@ struct Held {
     /// is only switched to once it has (QW-02): switching to a key the chain
     /// never registered makes every later vote invalid.
     registered: bool,
+    /// The seed the key was made from (devnet keys are reproducible), kept
+    /// only so `double_vote` can play a copied key.
+    master: [u8; 32],
 }
 
 pub struct Validator {
@@ -152,6 +155,7 @@ impl Validator {
                     vote,
                     first_slot,
                     registered: true,
+                    master,
                 },
                 next: None,
                 seq: 1,
@@ -256,6 +260,7 @@ impl Validator {
             vote,
             first_slot,
             registered: false,
+            master,
         });
         Ok(Action::Announce(bytes))
     }
@@ -306,6 +311,33 @@ impl Validator {
             .sign(leaf as u32, &vote_message(self.address, slot, block))
             .ok()?;
         Some(Vote {
+            voter: self.address,
+            slot,
+            block: *block,
+            signature: signature.to_bytes(),
+        })
+    }
+
+    /// Votes for `block` in `slot` with a second copy of the current vote key,
+    /// as a stolen key or a key restored from an old backup would: the
+    /// double vote that `slashing.rs` punishes. For demos and tests; the
+    /// validator's own key is untouched.
+    pub fn double_vote(&self, slot: u64, block: &Hash) -> Result<Vote> {
+        let leaf = slot
+            .checked_sub(self.key.first_slot)
+            .and_then(|leaf| u32::try_from(leaf).ok())
+            .filter(|leaf| *leaf < self.key.vote.public_key().capacity())
+            .ok_or(Error::NoKeyForSlot {
+                who: self.address,
+                slot,
+            })?;
+        let (mut copy, _) =
+            VoteKey::from_master_seed(self.height, &self.key.master, MemoryStore::default())
+                .map_err(vote_error)?;
+        let signature = copy
+            .sign(leaf, &vote_message(self.address, slot, block))
+            .map_err(vote_error)?;
+        Ok(Vote {
             voter: self.address,
             slot,
             block: *block,

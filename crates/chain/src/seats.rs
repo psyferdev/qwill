@@ -21,8 +21,8 @@
 //! - **Unbonding takes `UNBOND_DAYS` (3).** A seat that asks to leave stops
 //!   voting at the start of the next epoch, and its bond comes back `unbond_epochs` epochs
 //!   after that (`UNBOND_EPOCHS`, 25 epochs at 4 s slots). The delay is the
-//!   window in which evidence of misbehaviour can still take part of the bond:
-//!   slashing is decided (see `settings.rs`) but not built. With `0` the bond
+//!   window in which evidence of misbehaviour can still take part of the bond
+//!   (`slashing.rs`); a slashed seat's bond stays locked at least one epoch. With `0` the bond
 //!   comes back with the last block the seat voted in, which is what the tests
 //!   and `qwill devnet --unbond-epochs 0` use so a leave can be watched. A bond
 //!   pulled out at once cannot pay for misbehaviour found later, so keep the
@@ -74,13 +74,17 @@ pub struct Seat {
     pub bond: u128,
     /// The first slot it votes in (0 for a founder).
     pub joins_at: u64,
-    /// The first slot the seat no longer votes in, once it has asked to leave.
+    /// The first slot the seat no longer votes in, once it has asked to leave
+    /// (or been slashed).
     pub leaves_at: Option<u64>,
+    /// The slot it was caught double voting in, once slashed (`slashing.rs`).
+    pub slashed_at: Option<u64>,
 }
 
 impl Seats {
     /// State-root leaves: one per seat, keyed by address: bond (16), first
-    /// voting slot (8), then 1 and the leaving slot (8), or 0.
+    /// voting slot (8), then 1 and the leaving slot (8), or 0, then 1 and the
+    /// slot it was slashed for (8), or 0.
     pub(crate) fn state_leaves(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
         let mut out = vec![(
             b"~unbond_epochs".to_vec(),
@@ -90,6 +94,13 @@ impl Seats {
             let mut v = seat.bond.to_be_bytes().to_vec();
             v.extend_from_slice(&seat.joins_at.to_be_bytes());
             match seat.leaves_at {
+                Some(at) => {
+                    v.push(1);
+                    v.extend_from_slice(&at.to_be_bytes());
+                }
+                None => v.push(0),
+            }
+            match seat.slashed_at {
                 Some(at) => {
                     v.push(1);
                     v.extend_from_slice(&at.to_be_bytes());
@@ -120,8 +131,64 @@ impl Seats {
     }
 
     fn release_slot(&self, seat: &Seat) -> Option<u64> {
+        // A slashed seat keeps its bond locked for at least one epoch even on
+        // a devnet with no unbonding, so correlated evidence can still reach
+        // it (`slashing.rs`).
+        let epochs = if seat.slashed_at.is_some() {
+            self.slash_window_epochs()
+        } else {
+            self.unbond_epochs
+        };
         seat.leaves_at
-            .map(|leaves| leaves.saturating_add(self.unbond_epochs.saturating_mul(SLOTS_PER_EPOCH)))
+            .map(|leaves| leaves.saturating_add(epochs.saturating_mul(SLOTS_PER_EPOCH)))
+    }
+
+    /// The correlation window, in epochs: the unbonding time, at least one.
+    pub fn slash_window_epochs(&self) -> u64 {
+        self.unbond_epochs.max(1)
+    }
+
+    /// Takes `percent` of `who`'s bond for double voting at `offense`, marks
+    /// the seat slashed and, if it was not leaving already, makes it stop
+    /// voting at the next epoch start after `now`. Returns what was taken.
+    /// The caller has checked the evidence and that the seat was not slashed
+    /// before, and moves the coins.
+    pub fn slash(&mut self, who: Address, offense: u64, now: u64, percent: u64) -> Result<u128> {
+        let seat = self.seats.get_mut(&who).ok_or(Error::NoSeat(who))?;
+        if seat.slashed_at.is_some() {
+            return Err(Error::AlreadySlashed(who));
+        }
+        let taken = crate::slashing::percent_of(seat.bond, percent);
+        seat.bond -= taken;
+        seat.slashed_at = Some(offense);
+        // Leaving later than the next epoch start is not allowed to stand.
+        let out = next_epoch_start(now);
+        seat.leaves_at = Some(seat.leaves_at.map_or(out, |at| at.min(out)));
+        Ok(taken)
+    }
+
+    /// Seats slashed for a slot within `slash_window_epochs` epochs of
+    /// `offense`, either side, with what is left of their bonds.
+    pub fn slashed_near(&self, offense: u64) -> Vec<(Address, u128)> {
+        let window = self.slash_window_epochs().saturating_mul(SLOTS_PER_EPOCH);
+        self.seats
+            .iter()
+            .filter(|(_, seat)| {
+                seat.slashed_at
+                    .is_some_and(|at| at.abs_diff(offense) <= window)
+            })
+            .map(|(who, seat)| (*who, seat.bond))
+            .collect()
+    }
+
+    /// Takes `percent` of what is left of `who`'s bond (a correlated slash).
+    /// Returns what was taken.
+    pub fn take(&mut self, who: Address, percent: u64) -> u128 {
+        self.seats.get_mut(&who).map_or(0, |seat| {
+            let taken = crate::slashing::percent_of(seat.bond, percent);
+            seat.bond -= taken;
+            taken
+        })
     }
 
     /// Seats still voting at `slot`, counting those that have not asked to
@@ -231,6 +298,7 @@ impl Seats {
                 bond,
                 joins_at,
                 leaves_at: None,
+                slashed_at: None,
             },
         );
     }

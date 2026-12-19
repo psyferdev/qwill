@@ -44,6 +44,7 @@ use crate::settings::{
     COIN_UNIT, MAINNET_ALLOCATION, MAINNET_SUPPLY, MIN_ACTIVATION_DELAY, SLOTS_PER_EPOCH,
     UNBOND_EPOCHS,
 };
+use crate::slashing::Evidence;
 use crate::tx::{Body, Tx};
 use crate::validator::{Action, Behavior, Validator, ACTIVATION_SLACK, ROTATE_WHEN_LEFT};
 use crate::wallet::Wallet;
@@ -555,6 +556,9 @@ impl Devnet {
     /// (counting what is already waiting), and the sender can cover the most
     /// it could cost. Returns the sender.
     pub fn submit_raw(&mut self, tx: Tx) -> Result<Address> {
+        if let Tx::Evidence(evidence) = tx {
+            return self.submit_evidence(evidence);
+        }
         let Tx::Signed(signed) = tx else {
             // Rotation announcements come from validators' own nodes, not wallets.
             return Err(Error::Malformed(
@@ -588,6 +592,56 @@ impl Devnet {
         self.inputs.push(Input::Tx(tx.encode()));
         self.mempool.push(tx);
         Ok(sender)
+    }
+
+    /// Queues evidence of a double vote (`slashing.rs`), from anyone. It must
+    /// slash someone: genuine votes, a seat not slashed yet, and no evidence
+    /// against the same seat already waiting. Returns the offender.
+    pub fn submit_evidence(&mut self, evidence: Evidence) -> Result<Address> {
+        if self.mempool.len() >= MAX_MEMPOOL {
+            return Err(Error::MempoolFull(self.mempool.len()));
+        }
+        let offender = evidence.offender();
+        if self
+            .mempool
+            .iter()
+            .any(|tx| matches!(tx, Tx::Evidence(e) if e.offender() == offender))
+        {
+            return Err(Error::AlreadySlashed(offender));
+        }
+        self.chain
+            .check_evidence(self.chain.next_slot(), &evidence)?;
+        let tx = Tx::Evidence(evidence);
+        self.inputs.push(Input::Tx(tx.encode()));
+        self.mempool.push(tx);
+        Ok(offender)
+    }
+
+    /// Demo: validator `name` double votes in the last final slot, with a
+    /// copied vote key, for a block that never existed, and the evidence is
+    /// queued. The seat is slashed when the next block carries it.
+    pub fn double_vote(&mut self, name: &str) -> Result<Evidence> {
+        let name = name.to_ascii_lowercase();
+        let slot = self
+            .chain
+            .next_slot()
+            .checked_sub(1)
+            .ok_or(Error::BadEvidence("no slot has passed yet"))?;
+        let validator = self
+            .validators
+            .iter()
+            .find(|v| v.name.eq_ignore_ascii_case(&name))
+            .ok_or(Error::Malformed("validator name"))?;
+        let real =
+            crate::hash::shake::<32>("qwill/devnet/double-vote/a/v1", &[&slot.to_le_bytes()]);
+        let fake =
+            crate::hash::shake::<32>("qwill/devnet/double-vote/b/v1", &[&slot.to_le_bytes()]);
+        let evidence = Evidence::new(
+            validator.double_vote(slot, &real)?,
+            validator.double_vote(slot, &fake)?,
+        );
+        self.submit_evidence(evidence.clone())?;
+        Ok(evidence)
     }
 
     // ── Seats ───────────────────────────────────────────────────────────
@@ -861,7 +915,7 @@ impl Devnet {
         // rotation that misses its window used to halt the chain (QW-02).
         let (announcements, rest): (Vec<Tx>, Vec<Tx>) = std::mem::take(&mut self.mempool)
             .into_iter()
-            .partition(|tx| matches!(tx, Tx::Announce(_)));
+            .partition(|tx| matches!(tx, Tx::Announce(_) | Tx::Evidence(_)));
         for tx in announcements {
             if self.chain.admit(slot, &tx, &mut nonces).is_ok() {
                 txs.push(tx);
@@ -1010,6 +1064,7 @@ fn same_content(a: &Tx, b: &Tx) -> bool {
                 && crate::address::address_of_wire(&a.wire).ok()
                     == crate::address::address_of_wire(&b.wire).ok()
         }
+        (Tx::Evidence(a), Tx::Evidence(b)) => a == b,
         (Tx::Announce(a), Tx::Announce(b)) => {
             crate::announce::content(a).is_some()
                 && crate::announce::content(a) == crate::announce::content(b)

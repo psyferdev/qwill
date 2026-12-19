@@ -32,6 +32,7 @@ const ROUTES = [
   [/^\/validator\/([^/]+)$/, ([who]) => chain.validator(decodeURIComponent(who))],
   [/^\/epochs$/, (_, q) => chain.epochs(q)],
   [/^\/skipped$/, (_, q) => chain.skipped(q)],
+  [/^\/slashes$/, (_, q) => chain.slashes(q)],
   [/^\/charts$/, (_, q) => stats.charts(q)],
   [/^\/fees$/, () => stats.fees()],
   [/^\/pending$/, () => stats.pending()],

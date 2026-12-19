@@ -31,8 +31,7 @@
 //! and shared by the validators (`fees.rs`).
 //!
 //! Not built: networking between machines (so mainnet only runs as a
-//! rehearsal on one machine), a fee market, slashing (a bond is locked and
-//! returned, never taken), vesting of the genesis allocations, leader
+//! rehearsal on one machine), a fee market, vesting of the genesis allocations, leader
 //! selection by randomness, persistence to disk, and contracts calling contracts. See the notes at the top of `chain.rs` and `rewards.rs`.
 //! Nothing here has been audited.
 
@@ -56,6 +55,7 @@ mod rewards;
 mod runtime;
 mod seats;
 mod settings;
+mod slashing;
 mod tx;
 mod validator;
 mod votekeys;
@@ -92,6 +92,7 @@ pub use rewards::{split, Utility};
 pub use runtime::{runtime_hash, Activation, Proposal, Runtime, Upgrades, GENESIS_RUNTIME};
 pub use seats::{epoch_age, epoch_of, is_epoch_start, next_epoch_start, Seat, Seats};
 pub use settings::*;
+pub use slashing::Evidence;
 pub use tx::{Body, SignedTx, Tx};
 pub use validator::{Action, Behavior, Validator, ROTATE_WHEN_LEFT};
 pub use votekeys::{Accepted, VoteKeys};

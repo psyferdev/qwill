@@ -289,6 +289,7 @@ impl Node {
                         qwill_chain::TxKind::Deploy { .. } => "deploy",
                         qwill_chain::TxKind::ProposeRuntime { .. } => "propose_runtime",
                         qwill_chain::TxKind::ApproveRuntime { .. } => "approve_runtime",
+                        qwill_chain::TxKind::Evidence { .. } => "evidence",
                     };
                     Obj::new()
                         .str(

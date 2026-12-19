@@ -63,7 +63,7 @@ pub const MAX_SEATS: usize = 100;
 pub const MIN_SEATS: usize = 4;
 /// How long a bond stays locked after its seat stops voting, in days. This is
 /// the window in which evidence of misbehaviour can still take part of it
-/// (slashing is decided but not built; see below).
+/// (see `slashing.rs`).
 pub const UNBOND_DAYS: u64 = 3;
 /// The slot time the chain aims for, in seconds. The chain never reads a
 /// clock, so this does nothing at run time: it only turns days into slots
@@ -76,19 +76,18 @@ pub const SLOT_SECONDS: u64 = 4;
 /// bond with the last block the seat voted in.
 pub const UNBOND_EPOCHS: u64 = (UNBOND_DAYS * 86_400).div_ceil(SLOT_SECONDS * SLOTS_PER_EPOCH);
 
-// ── Decided, not built: slashing ────────────────────────────────────────
-// Nothing reads these yet. They are here so the numbers live in one place
-// and can be argued with before the code exists. See `seats.rs`.
+// ── Slashing ────────────────────────────────────────────────────────────
+// What double voting costs. See `slashing.rs`.
 /// Percent of a seat's bond taken when it signs two different things for the
 /// same slot. A vote key cannot do this by itself (it signs once per slot), so
 /// it takes a copied key or a bug: a mistake should hurt, not ruin.
 pub const SLASH_DOUBLE_SIGN_PERCENT: u64 = 10;
-/// Percent taken instead when more than a third of the seats are caught in the
-/// same unbonding window. That many together is an attack, not an accident,
+/// Percent taken instead when more than a third of the seats are caught
+/// within one unbonding window. That many together is an attack, not an accident,
 /// and it is the only way to break finality, so it costs the whole bond.
 pub const SLASH_CORRELATED_PERCENT: u64 = 100;
-/// Percent of a slashed amount paid to whoever sends the evidence; the rest is
-/// burned. Being down earns nothing but is never slashed.
+/// Percent of a double-vote slash paid to the proposer of the block that
+/// carries the evidence; the rest is burned. Being down earns nothing but is never slashed.
 pub const SLASH_FINDER_PERCENT: u64 = 10;
 
 // ── The coin ────────────────────────────────────────────────────────────

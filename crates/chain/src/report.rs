@@ -131,6 +131,11 @@ pub enum TxKind {
     ApproveRuntime {
         hash: Hash,
     },
+    /// Evidence that `offender` voted twice in `slot`.
+    Evidence {
+        offender: Address,
+        slot: u64,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -173,6 +178,19 @@ pub enum TxOutcome {
         approvals: usize,
         needed: usize,
         activates_at: Option<u64>,
+    },
+    /// Evidence slashed a seat. `taken` came out of the offender's bond:
+    /// `paid` of it went to the block's proposer and `burned` was destroyed.
+    /// `correlated` lists every seat (the offender included, when it is one)
+    /// that lost the rest of its bond because too many were caught together,
+    /// with how much more it lost; those amounts are burned too.
+    Slashed {
+        offender: Address,
+        taken: u128,
+        paid: u128,
+        burned: u128,
+        leaves_at: u64,
+        correlated: Vec<(Address, u128)>,
     },
     /// It ran and failed (no changes were kept). The transaction number was used.
     Failed { reason: String, gas_used: u64 },

@@ -133,6 +133,17 @@ CREATE TABLE logs (
     PRIMARY KEY (seq, idx)
 ) WITHOUT ROWID;
 CREATE INDEX logs_by_contract ON logs (contract, seq);
+CREATE TABLE slashes (
+    seq           INTEGER NOT NULL,
+    who           BLOB NOT NULL,
+    slot          INTEGER NOT NULL,
+    offense_slot  INTEGER NOT NULL,
+    correlated    INTEGER NOT NULL,
+    amount        INTEGER NOT NULL,
+    paid          INTEGER NOT NULL,
+    PRIMARY KEY (seq, who, correlated)
+) WITHOUT ROWID;
+CREATE INDEX slashes_by_who ON slashes (who, seq);
 CREATE INDEX logs_by_topic ON logs (topic0, seq);
 ";
 
@@ -197,6 +208,20 @@ pub struct TransferRec {
 }
 
 /// A slot where no block became final.
+/// A seat losing part of its bond: for double voting, or the rest of it
+/// because too many were caught together (`correlated`).
+pub struct SlashRec {
+    pub seq: u64,
+    pub who: Address,
+    pub slot: u64,
+    pub offense_slot: u64,
+    pub correlated: bool,
+    pub amount: u128,
+    /// The part paid to the block's proposer (0 for a correlated slash).
+    pub paid: u128,
+    pub tx: Hash,
+}
+
 pub struct SkipRec {
     pub slot: u64,
     pub leader: Option<Address>,
@@ -479,8 +504,44 @@ impl Index {
         let mut add_log = self.db.prepare_cached(
             "INSERT INTO logs (seq, idx, contract, topic0) VALUES (?1, ?2, ?3, ?4)",
         )?;
+        let mut add_slash = self.db.prepare_cached(
+            "INSERT OR REPLACE INTO slashes (seq, who, slot, offense_slot, correlated, amount, paid)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
         for (index, tx) in done.txs.iter().enumerate() {
             let seq = first_seq + index as u64;
+            if let (
+                TxKind::Evidence { slot: offense, .. },
+                TxOutcome::Slashed {
+                    offender,
+                    taken,
+                    paid,
+                    correlated,
+                    ..
+                },
+            ) = (&tx.kind, &tx.outcome)
+            {
+                add_slash.execute(params![
+                    int(seq),
+                    &offender.0[..],
+                    int(slot),
+                    int(*offense),
+                    0,
+                    coins(*taken),
+                    coins(*paid)
+                ])?;
+                for (who, amount) in correlated {
+                    add_slash.execute(params![
+                        int(seq),
+                        &who.0[..],
+                        int(slot),
+                        int(*offense),
+                        1,
+                        coins(*amount),
+                        0
+                    ])?;
+                }
+            }
             add_tx.execute(params![
                 int(seq),
                 &tx.id[..],
@@ -796,6 +857,40 @@ impl Index {
                     .query_map(params![int(before), limit as i64], row)?
                     .collect(),
             }
+        };
+        run().unwrap_or_default()
+    }
+
+    /// Slashes below transaction `before` (a `seq`), newest first; only
+    /// `who`'s, if given.
+    pub fn slashes(&self, who: Option<Address>, before: u64, limit: usize) -> Vec<SlashRec> {
+        let row = |r: &rusqlite::Row| {
+            let who: Vec<u8> = r.get(1)?;
+            let tx: Vec<u8> = r.get(7)?;
+            Ok(SlashRec {
+                seq: r.get::<_, i64>(0)? as u64,
+                who: Address::from_slice(&who).unwrap_or(Address([0; ADDRESS_LEN])),
+                slot: r.get::<_, i64>(2)? as u64,
+                offense_slot: r.get::<_, i64>(3)? as u64,
+                correlated: r.get::<_, i64>(4)? != 0,
+                amount: r.get::<_, i64>(5)? as u128,
+                paid: r.get::<_, i64>(6)? as u128,
+                tx: tx.try_into().unwrap_or_default(),
+            })
+        };
+        let run = || -> Sql<Vec<SlashRec>> {
+            let sql =
+                "SELECT s.seq, s.who, s.slot, s.offense_slot, s.correlated, s.amount, s.paid, t.id
+                       FROM slashes s JOIN txs t ON t.seq = s.seq
+                       WHERE (?1 IS NULL OR s.who = ?1) AND s.seq < ?2
+                       ORDER BY s.seq DESC, s.correlated, s.who LIMIT ?3";
+            self.db
+                .prepare_cached(sql)?
+                .query_map(
+                    params![who.map(|w| w.0.to_vec()), int(before), limit as i64],
+                    row,
+                )?
+                .collect()
         };
         run().unwrap_or_default()
     }
@@ -1489,6 +1584,9 @@ pub(super) fn encode_report(tx: &TxReport) -> Vec<u8> {
         TxKind::ApproveRuntime { hash } => {
             out.u8(6).raw(hash);
         }
+        TxKind::Evidence { offender, slot } => {
+            out.u8(7).address(offender).u64(*slot);
+        }
     }
     match &tx.outcome {
         TxOutcome::Ok {
@@ -1548,6 +1646,25 @@ pub(super) fn encode_report(tx: &TxReport) -> Vec<u8> {
         }
         TxOutcome::Rejected { reason } => {
             out.u8(8).bytes(reason.as_bytes());
+        }
+        TxOutcome::Slashed {
+            offender,
+            taken,
+            paid,
+            burned,
+            leaves_at,
+            correlated,
+        } => {
+            out.u8(9)
+                .address(offender)
+                .u128(*taken)
+                .u128(*paid)
+                .u128(*burned)
+                .u64(*leaves_at)
+                .u64(correlated.len() as u64);
+            for (who, amount) in correlated {
+                out.address(who).u128(*amount);
+            }
         }
     }
     out.u64(tx.calls.len() as u64);
@@ -1611,6 +1728,10 @@ pub(super) fn decode_report(bytes: &[u8]) -> Option<TxReport> {
         6 => TxKind::ApproveRuntime {
             hash: input.hash()?,
         },
+        7 => TxKind::Evidence {
+            offender: input.address()?,
+            slot: input.u64()?,
+        },
         _ => return None,
     };
     let outcome = match input.u8()? {
@@ -1662,6 +1783,23 @@ pub(super) fn decode_report(bytes: &[u8]) -> Option<TxReport> {
         8 => TxOutcome::Rejected {
             reason: input.text()?,
         },
+        9 => {
+            let offender = input.address()?;
+            let (taken, paid, burned) = (input.u128()?, input.u128()?, input.u128()?);
+            let leaves_at = input.u64()?;
+            let n = input.len()?;
+            let correlated = (0..n)
+                .map(|_| Some((input.address()?, input.u128()?)))
+                .collect::<Option<Vec<_>>>()?;
+            TxOutcome::Slashed {
+                offender,
+                taken,
+                paid,
+                burned,
+                leaves_at,
+                correlated,
+            }
+        }
         _ => return None,
     };
     let n = input.len()?;

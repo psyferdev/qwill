@@ -264,6 +264,9 @@ pub enum Tx {
     Signed(SignedTx),
     /// A rotation announcement; it carries its own signature.
     Announce(Vec<u8>),
+    /// Proof that a seat voted for two blocks in one slot (`slashing.rs`);
+    /// the two vote signatures are its proof.
+    Evidence(crate::slashing::Evidence),
 }
 
 impl Tx {
@@ -271,6 +274,7 @@ impl Tx {
         match self {
             Self::Signed(tx) => Put::new().byte(0).raw(&tx.encode()),
             Self::Announce(bytes) => Put::new().byte(1).bytes(bytes),
+            Self::Evidence(evidence) => evidence.write(Put::new().byte(2)),
         }
         .finish()
     }
@@ -290,6 +294,7 @@ impl Tx {
         let tx = match reader.byte("transaction tag")? {
             0 => Self::Signed(SignedTx::decode(&mut reader)?),
             1 => Self::Announce(reader.bytes("announcement")?),
+            2 => Self::Evidence(crate::slashing::Evidence::read(&mut reader)?),
             _ => return Err(Error::Malformed("transaction tag")),
         };
         reader.finish("transaction (extra bytes at the end)")?;

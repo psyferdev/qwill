@@ -54,6 +54,10 @@ pub enum Error {
     NoKeyForSlot { who: Address, slot: u64 },
     #[error("bad vote: {0}")]
     BadVote(String),
+    #[error("bad evidence: {0}")]
+    BadEvidence(&'static str),
+    #[error("{0} was slashed already")]
+    AlreadySlashed(Address),
 
     // ── Seats ───────────────────────────────────────────────────────────
     #[error("a new seat must start at the start of an epoch (a multiple of {epoch} slots), not slot {got}")]

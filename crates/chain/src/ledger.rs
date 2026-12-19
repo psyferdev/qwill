@@ -180,6 +180,13 @@ impl Ledger {
         Ok(())
     }
 
+    /// Destroys coins that were locked in a bond (the burned part of a
+    /// slash): they leave `issued`, and nobody's balance.
+    pub fn retire(&mut self, amount: u128) -> Result<()> {
+        self.issued = self.issued.checked_sub(amount).ok_or(Error::Overflow)?;
+        Ok(())
+    }
+
     /// Gives back coins that were locked in a bond.
     pub fn unlock(&mut self, who: Address, amount: u128) -> Result<()> {
         let mut account = self.get(who);

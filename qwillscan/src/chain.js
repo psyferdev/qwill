@@ -298,6 +298,9 @@ async function follow(id, out) {
 
 function seatWords(v) {
   if (!v.seat) return h("span", { class: "muted" }, "No seat");
+  if (v.seat.slashed_at !== undefined) {
+    return h("span", { class: "badge badge-failed", title: `Caught voting twice in slot ${group(v.seat.slashed_at)}` }, v.seat.voting ? "Slashed, leaving" : "Slashed");
+  }
   if (v.seat.voting) return h("span", { class: "badge badge-ok" }, "Voting");
   if (v.seat.leaves_at !== undefined) return h("span", { class: "badge" }, `Left at slot ${group(v.seat.leaves_at)}`);
   return h("span", { class: "badge" }, `Starts at slot ${group(v.seat.joins_at)}`);
@@ -329,7 +332,7 @@ export async function validators() {
       head(
         "Validators",
         h("p", { class: "muted" }, `${plural(data.voting, "seat")} voting in epoch ${group(data.epoch)}. Slot ${group(data.slot)} is led by `, party(data.leader), "."),
-        h("p", {}, h("a", { href: "/epochs" }, "Epochs"), " · ", h("a", { href: "/skipped" }, "Skipped slots")),
+        h("p", {}, h("a", { href: "/epochs" }, "Epochs"), " · ", h("a", { href: "/skipped" }, "Skipped slots"), " · ", h("a", { href: "/slashes" }, "Slashes")),
       ),
       section(
         null,
@@ -363,6 +366,7 @@ export async function validator(who) {
           ["Bond", v.seat ? money(v.seat.bond) : null],
           ["Votes from slot", v.seat ? group(v.seat.joins_at) : null],
           ["Bond back at", v.seat?.release_at !== undefined ? `slot ${group(v.seat.release_at)}` : null],
+          ["Slashed", v.seat?.slashed_at !== undefined ? `for voting twice in slot ${group(v.seat.slashed_at)}` : null],
           ["Uptime", v.uptime_permille !== undefined ? `${percent(v.uptime_permille)} (${group(v.votes)} votes, ${group(v.missed_votes)} missed)` : null],
           ["Blocks", turns ? `${group(v.proposals)} of ${plural(turns, "turn")} (${percent(v.proposal_permille)})` : null],
           ["Transactions carried", v.txs_served !== undefined ? group(v.txs_served) : null],
@@ -370,6 +374,7 @@ export async function validator(who) {
           ["Earned", v.earned !== undefined ? `${money(v.earned)}, of which ${money(v.earned_fees)} from fees` : null],
         ]),
       ),
+      data.slashes?.length ? section("Slashes", slashTable(data.slashes, false)) : null,
       section(
         "Latest blocks",
         table(
@@ -410,6 +415,55 @@ export async function validator(who) {
           "No rewards yet.",
         ),
       ),
+    ),
+  };
+}
+
+// ── Slashes ──────────────────────────────────────────────────────────────
+
+const SLASH_WHY = {
+  double_vote: "Voted twice in one slot",
+  correlated: "Caught with more than a third of the seats",
+};
+
+function slashTable(slashes, withSeat = true) {
+  return table(
+    [withSeat ? "Seat" : null, "Why", "Offense slot", "Slashed in", `Lost (${COIN.symbol})`, `To proposer (${COIN.symbol})`, `Burned (${COIN.symbol})`, "Evidence"].filter(Boolean),
+    slashes.map((s) =>
+      [
+        withSeat ? h("a", { class: "addr", href: `/validator/${s.seat.address}` }, s.seat.handle ? `@${s.seat.handle}` : s.seat.name || short(s.seat.address)) : null,
+        h("span", {}, SLASH_WHY[s.reason] ?? s.reason),
+        h("span", { class: "mono" }, group(s.offense_slot)),
+        blockLink(s.slot),
+        h("span", { class: "num" }, coins(s.amount)),
+        h("span", { class: "num muted" }, s.paid === "0" ? "—" : coins(s.paid)),
+        h("span", { class: "num" }, coins(s.burned)),
+        txLink(s.tx),
+      ].filter((cell) => cell !== null),
+    ),
+    "No seat has been slashed.",
+  );
+}
+
+export async function slashes(q) {
+  const before = q.get("before");
+  const data = await api.get(`/api/explorer/slashes?limit=50${before ? `&before=${before}` : ""}`);
+  const last = data.slashes.at(-1);
+  return {
+    title: "Slashes",
+    el: h(
+      "div",
+      {},
+      head(
+        "Slashes",
+        h(
+          "p",
+          { class: "muted" },
+          "A seat caught voting for two blocks in one slot loses a tenth of its bond and leaves the set at the next epoch. A tenth of that goes to the proposer that carried the evidence; the rest is burned. If more than a third of the seats are caught within one unbonding window, they lose everything. Being offline is never slashed.",
+        ),
+      ),
+      section(null, slashTable(data.slashes)),
+      data.more && last ? h("p", { class: "pager" }, h("a", { class: "btn", href: `/slashes?before=${last.seq}` }, "Older slashes")) : null,
     ),
   };
 }

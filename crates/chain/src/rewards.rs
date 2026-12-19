@@ -27,9 +27,11 @@
 //!   proposer who sends itself transactions. Fees make each one cost the base
 //!   fee (and only the proposer's share of it comes back), and the cap
 //!   `MAX_TXS_PER_BLOCK` bounds the gain, but it is not zero.
-//! - **Not built:** penalties (slashing). A vote key cannot double-sign by
-//!   construction, so the usual slashing case cannot happen; proposing two
-//!   different blocks for a slot can, and needs evidence handling.
+//! - **Penalties are slashing, and only for double voting** (`slashing.rs`).
+//!   An honest vote key cannot sign twice for one slot, so two signatures
+//!   mean a copied or restored key. A proposer that sends two different
+//!   blocks for its slot needs no penalty of its own: at most one of them
+//!   can gather a quorum unless voters double vote, and that is slashed.
 
 use qwill_contracts::Address;
 

@@ -8,6 +8,8 @@
 //!     POST /api/rotate    ?validator=                   start a vote-key rotation now
 //!     POST /api/join      ?name=                        apply for a seat (locks the bond)
 //!     POST /api/leave     ?name=                        give a seat up at the start of the next epoch
+//!     POST /api/double-vote ?validator=                 demo: the validator double votes with a copied key, and is slashed
+//!                                                       (evidence from anyone goes through /api/submit)
 //!     POST /api/wallet    ?name=                        make a wallet
 //!     POST /api/faucet    ?to=                          a few coins to start with (testnet only)
 //!     POST /api/control   ?action=pause|resume|step&pace=
@@ -60,6 +62,7 @@ pub fn handle(node: &mut Node, request: &Request) -> Option<Reply> {
         ("POST", "/api/rotate") => rotate(node, request),
         ("POST", "/api/join") => join(node, request),
         ("POST", "/api/leave") => leave(node, request),
+        ("POST", "/api/double-vote") => double_vote(node, request),
         ("POST", "/api/wallet") => wallet(node, request),
         ("POST", "/api/faucet") => faucet(node, request),
         ("POST", "/api/control") => control(node, request),
@@ -137,6 +140,25 @@ fn leave(node: &mut Node, request: &Request) -> Reply {
     ))
 }
 
+/// Demo of slashing: the validator votes twice in the last slot with a copy
+/// of its vote key, and the evidence is queued. Its seat loses part of its
+/// bond in the next block and stops voting at the next epoch start.
+fn double_vote(node: &mut Node, request: &Request) -> Reply {
+    let name = need(request, "validator")?.to_ascii_lowercase();
+    let evidence = node.net.double_vote(&name).map_err(|e| e.to_string())?;
+    Ok(Obj::new()
+        .flag("ok", true)
+        .str(
+            "message",
+            &format!(
+                "{name} voted twice in slot {}: the evidence is queued, and its seat is slashed in the next block",
+                evidence.slot()
+            ),
+        )
+        .str("evidence", &crate::hex::encode(&Tx::Evidence(evidence).encode()))
+        .finish())
+}
+
 fn wallet(node: &mut Node, request: &Request) -> Reply {
     let name = need(request, "name")?;
     let address = node.net.create_wallet(name).map_err(|e| e.to_string())?;
@@ -157,6 +179,7 @@ fn signs_for_someone(request: &Request) -> bool {
             | "/api/rotate"
             | "/api/join"
             | "/api/leave"
+            | "/api/double-vote"
             | "/api/wallet"
             | "/api/control"
             | "/api/space/create"
