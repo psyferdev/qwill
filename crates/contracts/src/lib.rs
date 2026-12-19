@@ -200,6 +200,6 @@ pub use tokens::{method as tokens_method, Made as MadeToken, Tokens};
 pub use types::{Address, Amount, Role, ADDRESS_LEN, MAX_ROLE_LEN, MAX_VALUE_LEN};
 #[cfg(not(guest))]
 pub use world::{
-    create, execute, Asset, Backend, Call, Changes, Checkpoint, CodeHash, Create, HashKind,
-    Journal, Outcome, Value, MAX_CALL_DEPTH, MAX_VALUE_ITEMS, REENTRY_LABEL,
+    create, execute, Asset, Backend, Call, Changes, Checkpoint, CodeHash, Create, Frame, FrameKind,
+    HashKind, Journal, Outcome, Value, MAX_CALL_DEPTH, MAX_VALUE_ITEMS, REENTRY_LABEL,
 };

@@ -27,7 +27,7 @@
 //!   from the contract when it is first seen (see `Explorer::record`).
 
 use qwill_chain::{Coin, Finalized, Hash, Reward, TxKind, TxOutcome, TxReport};
-use qwill_contracts::{Address, Event, ADDRESS_LEN};
+use qwill_contracts::{Address, Asset, Event, Frame, FrameKind, ADDRESS_LEN};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
@@ -98,6 +98,16 @@ CREATE TABLE token_transfers (
     PRIMARY KEY (seq, idx)
 ) WITHOUT ROWID;
 CREATE INDEX token_transfers_by_token ON token_transfers (token, seq);
+CREATE TABLE calls (
+    seq       INTEGER NOT NULL,
+    idx       INTEGER NOT NULL,
+    depth     INTEGER NOT NULL,
+    sender    BLOB NOT NULL,
+    receiver  BLOB NOT NULL,
+    PRIMARY KEY (seq, idx)
+) WITHOUT ROWID;
+CREATE INDEX calls_by_sender ON calls (sender, seq);
+CREATE INDEX calls_by_receiver ON calls (receiver, seq);
 CREATE INDEX token_transfers_by_sender ON token_transfers (sender, seq);
 CREATE INDEX token_transfers_by_receiver ON token_transfers (receiver, seq);
 CREATE TABLE txs (
@@ -439,6 +449,22 @@ impl Index {
             ])?;
         }
         let mut new_tokens = Vec::new();
+        // Nested calls only: a transaction's own call is the transaction.
+        let mut add_call = self.db.prepare_cached(
+            "INSERT OR REPLACE INTO calls (seq, idx, depth, sender, receiver) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for (index, tx) in done.txs.iter().enumerate() {
+            let seq = first_seq + index as u64;
+            for (i, frame) in tx.calls.iter().enumerate().filter(|(_, f)| f.depth > 0) {
+                add_call.execute(params![
+                    int(seq),
+                    i as i64,
+                    i64::from(frame.depth),
+                    &frame.from.0[..],
+                    &frame.to.0[..]
+                ])?;
+            }
+        }
         let mut add_tx = self.db.prepare_cached(
             "INSERT INTO txs (seq, id, slot, idx, time_ms, seen_ms, report)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -1066,6 +1092,42 @@ impl Index {
         run().unwrap_or_default()
     }
 
+    /// Nested calls to or from `address`, numbered below `before`, newest
+    /// first: the transaction they ran in, and which of its frames.
+    pub fn internal_calls(
+        &self,
+        address: Address,
+        before: u64,
+        limit: usize,
+    ) -> Vec<(TxRec, usize)> {
+        let run = || -> Sql<Vec<(u64, usize)>> {
+            self.db
+                .prepare_cached(
+                    "SELECT seq, idx FROM calls WHERE (sender = ?1 OR receiver = ?1) AND seq < ?2
+                     ORDER BY seq DESC, idx ASC LIMIT ?3",
+                )?
+                .query_map(params![&address.0[..], int(before), limit as i64], |r| {
+                    Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as usize))
+                })?
+                .collect()
+        };
+        let mut out: Vec<(TxRec, usize)> = Vec::new();
+        for (seq, frame) in run().unwrap_or_default() {
+            if let Some(tx) = self.tx(seq) {
+                out.push((tx, frame));
+            }
+        }
+        out
+    }
+
+    /// How many nested calls are to or from `address`.
+    pub fn internal_count_of(&self, address: Address) -> u64 {
+        self.count(
+            "SELECT count(*) FROM calls WHERE sender = ?1 OR receiver = ?1",
+            params![&address.0[..]],
+        )
+    }
+
     /// How many token transfers are to or from `address`.
     pub fn token_transfer_count_of(&self, address: Address) -> u64 {
         self.count(
@@ -1482,6 +1544,25 @@ pub(super) fn encode_report(tx: &TxReport) -> Vec<u8> {
             out.u8(8).bytes(reason.as_bytes());
         }
     }
+    out.u64(tx.calls.len() as u64);
+    for frame in &tx.calls {
+        out.u8(frame.depth)
+            .u8(match frame.kind {
+                FrameKind::Call => 0,
+                FrameKind::View => 1,
+                FrameKind::Create => 2,
+            })
+            .address(&frame.from)
+            .address(&frame.to)
+            .u64(frame.value.len() as u64);
+        for (asset, amount) in &frame.value {
+            out.u64(asset.0).u128(*amount);
+        }
+        out.opt(frame.method.map(u64::from))
+            .u64(u64::from(frame.input_len))
+            .u64(frame.gas_used)
+            .opt(frame.error.map(u64::from));
+    }
     out.0
 }
 
@@ -1577,12 +1658,51 @@ pub(super) fn decode_report(bytes: &[u8]) -> Option<TxReport> {
         },
         _ => return None,
     };
+    let n = input.len()?;
+    let calls = (0..n)
+        .map(|_| {
+            let depth = input.u8()?;
+            let kind = match input.u8()? {
+                0 => FrameKind::Call,
+                1 => FrameKind::View,
+                2 => FrameKind::Create,
+                _ => return None,
+            };
+            let (from, to) = (input.address()?, input.address()?);
+            let n = input.len()?;
+            let value = (0..n)
+                .map(|_| Some((Asset(input.u64()?), input.u128()?)))
+                .collect::<Option<Vec<_>>>()?;
+            let method = match input.opt()? {
+                Some(m) => Some(u8::try_from(m).ok()?),
+                None => None,
+            };
+            let input_len = u32::try_from(input.u64()?).ok()?;
+            let gas_used = input.u64()?;
+            let error = match input.opt()? {
+                Some(e) => Some(u8::try_from(e).ok()?),
+                None => None,
+            };
+            Some(Frame {
+                depth,
+                kind,
+                from,
+                to,
+                value,
+                method,
+                input_len,
+                gas_used,
+                error,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
     input.done().then_some(TxReport {
         id,
         sender,
         kind,
         outcome,
         fee,
+        calls,
     })
 }
 
@@ -1601,6 +1721,30 @@ mod tests {
             kind,
             outcome,
             fee: 12_345,
+            calls: vec![
+                Frame {
+                    depth: 0,
+                    kind: FrameKind::Call,
+                    from: a(1),
+                    to: a(3),
+                    value: vec![(Asset(0), 5)],
+                    method: Some(1),
+                    input_len: 37,
+                    gas_used: 900,
+                    error: None,
+                },
+                Frame {
+                    depth: 1,
+                    kind: FrameKind::Create,
+                    from: a(3),
+                    to: a(9),
+                    value: vec![],
+                    method: None,
+                    input_len: 0,
+                    gas_used: 12,
+                    error: Some(4),
+                },
+            ],
         };
         vec![
             base(
@@ -1687,6 +1831,7 @@ mod tests {
                     reason: "bad signature".into(),
                 },
                 fee: 0,
+                calls: vec![],
             },
         ]
     }

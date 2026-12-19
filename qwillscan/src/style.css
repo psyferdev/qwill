@@ -295,3 +295,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--panel) 70%, transparent
 .meter { display: inline-flex; align-items: center; gap: 0.5rem; }
 .meter-bar { width: 8rem; height: 0.5rem; border-radius: 999px; background: var(--raised); overflow: hidden; position: relative; }
 .meter-bar::after { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--fill); background: #338ced; border-radius: 999px; }
+
+/* Internal calls: indented by depth */
+.call-depth { display: inline-block; padding-left: calc(var(--depth, 0) * 1.1rem); white-space: nowrap; }
+.event .facts { margin-top: 0.3rem; }

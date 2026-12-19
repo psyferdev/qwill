@@ -166,6 +166,36 @@ pub struct Checkpoint {
     events: usize,
 }
 
+/// What one call frame was: a contract calling another (or the
+/// transaction calling the first), or a contract being made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameKind {
+    Call,
+    /// A read-only call (`view_call`): nothing it does may stick.
+    View,
+    Create,
+}
+
+/// One call made while a transaction ran, for explorers ("internal
+/// transactions"). Kept in the order the calls started; a failed call is
+/// kept too, with its error. Not part of what the chain agrees on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    /// 0 for the transaction's own call, 1 for a call it made, and so on.
+    pub depth: u8,
+    pub kind: FrameKind,
+    pub from: Address,
+    /// The contract called, or made.
+    pub to: Address,
+    pub value: Vec<(Asset, Amount)>,
+    /// The call data's first byte (the method), if there was any.
+    pub method: Option<u8>,
+    pub input_len: u32,
+    pub gas_used: u64,
+    /// `Error::code` of a failed call; `None` if it worked.
+    pub error: Option<u8>,
+}
+
 /// One transaction's changes, so far.
 #[derive(Debug, Default)]
 pub struct Journal {
@@ -179,6 +209,10 @@ pub struct Journal {
     events: Vec<(Address, Event)>,
     /// The contracts running right now, outermost first.
     stack: Vec<Address>,
+    /// Every call frame, in the order they started. Never rolled back.
+    calls: Vec<Frame>,
+    /// Creates under way: a contract's setup call is nested in its create.
+    creating: u8,
 }
 
 /// Everything a finished transaction changed, for the chain to apply.
@@ -197,6 +231,42 @@ pub struct Changes {
 impl Journal {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The call frames recorded so far (see `Frame`), leaving none.
+    pub fn take_calls(&mut self) -> Vec<Frame> {
+        std::mem::take(&mut self.calls)
+    }
+
+    fn start_frame(
+        &mut self,
+        kind: FrameKind,
+        from: Address,
+        to: Address,
+        value: &[(Asset, Amount)],
+        input: &[u8],
+    ) -> usize {
+        self.calls.push(Frame {
+            depth: u8::try_from(self.stack.len())
+                .unwrap_or(u8::MAX)
+                .saturating_add(self.creating),
+            kind,
+            from,
+            to,
+            value: value.to_vec(),
+            method: input.first().copied(),
+            input_len: u32::try_from(input.len()).unwrap_or(u32::MAX),
+            gas_used: 0,
+            error: None,
+        });
+        self.calls.len() - 1
+    }
+
+    fn end_frame<T>(&mut self, at: usize, outcome: &Outcome<T>) {
+        if let Some(frame) = self.calls.get_mut(at) {
+            frame.gas_used = outcome.gas_used;
+            frame.error = outcome.result.as_ref().err().map(Error::code);
+        }
     }
 
     pub fn checkpoint(&self) -> Checkpoint {
@@ -377,8 +447,25 @@ impl<T> Outcome<T> {
 }
 
 /// Runs one call: checks it may happen, moves its value, runs the code, and
-/// undoes all of it if the code fails.
+/// undoes all of it if the code fails. Recorded as a call frame.
 pub fn execute(
+    backend: &dyn Backend,
+    journal: &mut Journal,
+    call: Call<'_>,
+    input: &[u8],
+) -> Outcome<Vec<u8>> {
+    let kind = if call.read_only {
+        FrameKind::View
+    } else {
+        FrameKind::Call
+    };
+    let at = journal.start_frame(kind, call.caller, call.to, call.value, input);
+    let outcome = execute_frame(backend, journal, call, input);
+    journal.end_frame(at, &outcome);
+    outcome
+}
+
+fn execute_frame(
     backend: &dyn Backend,
     journal: &mut Journal,
     call: Call<'_>,
@@ -447,6 +534,29 @@ pub struct Create<'v> {
 }
 
 pub fn create(
+    backend: &dyn Backend,
+    journal: &mut Journal,
+    deploy: Create<'_>,
+    init: &[u8],
+) -> Outcome<Address> {
+    // The frame names the address it makes; its setup call is a frame of its
+    // own, nested inside it.
+    let address = backend.contract_address(deploy.deployer, deploy.salt, &deploy.code);
+    let at = journal.start_frame(
+        FrameKind::Create,
+        deploy.deployer,
+        address,
+        deploy.value,
+        &[],
+    );
+    journal.creating = journal.creating.saturating_add(1);
+    let outcome = create_frame(backend, journal, deploy, init);
+    journal.creating -= 1;
+    journal.end_frame(at, &outcome);
+    outcome
+}
+
+fn create_frame(
     backend: &dyn Backend,
     journal: &mut Journal,
     deploy: Create<'_>,

@@ -570,6 +570,141 @@ impl Node {
         )
     }
 
+    /// Every event a transaction emitted, in order, by name with its fields
+    /// (`Log` events keep their raw topics and data, for a page to decode
+    /// with the contract's ABI).
+    fn events_json(&self, outcome: &TxOutcome) -> String {
+        use qwill_contracts::Event as E;
+        let Some((events, emitters)) = events_of(outcome) else {
+            return "[]".to_string();
+        };
+        array(
+            events
+                .iter()
+                .zip(emitters)
+                .enumerate()
+                .map(|(i, (event, by))| {
+                    let out = Obj::new()
+                        .num("index", i as u64)
+                        .raw("contract", &self.party(*by));
+                    let (name, out) = match event {
+                        E::OwnershipTransferred { previous, new } => (
+                            "OwnershipTransferred",
+                            out.raw("previous", &self.party(*previous))
+                                .raw("new", &self.party(*new)),
+                        ),
+                        E::RoleGranted {
+                            role,
+                            account,
+                            sender,
+                        }
+                        | E::RoleRevoked {
+                            role,
+                            account,
+                            sender,
+                        } => (
+                            if matches!(event, E::RoleGranted { .. }) {
+                                "RoleGranted"
+                            } else {
+                                "RoleRevoked"
+                            },
+                            out.str("role", &String::from_utf8_lossy(role.as_bytes()))
+                                .raw("account", &self.party(*account))
+                                .raw("sender", &self.party(*sender)),
+                        ),
+                        E::Paused { account } => {
+                            ("Paused", out.raw("account", &self.party(*account)))
+                        }
+                        E::Unpaused { account } => {
+                            ("Unpaused", out.raw("account", &self.party(*account)))
+                        }
+                        E::Transfer { from, to, amount } => (
+                            "Transfer",
+                            out.raw("from", &self.party(*from))
+                                .raw("to", &self.party(*to))
+                                .big("amount", *amount)
+                                .raw("token", &self.token_label(*by)),
+                        ),
+                        E::Approval {
+                            owner,
+                            spender,
+                            amount,
+                        } => (
+                            "Approval",
+                            out.raw("owner", &self.party(*owner))
+                                .raw("spender", &self.party(*spender))
+                                .big("amount", *amount)
+                                .raw("token", &self.token_label(*by)),
+                        ),
+                        E::SpaceCreated { id, owner } => (
+                            "SpaceCreated",
+                            out.num("space", *id).raw("owner", &self.party(*owner)),
+                        ),
+                        E::NameClaimed { owner } => {
+                            ("NameClaimed", out.raw("owner", &self.party(*owner)))
+                        }
+                        E::Posted {
+                            id,
+                            author,
+                            reply_to,
+                        } => (
+                            "Posted",
+                            out.num("post", *id)
+                                .raw("author", &self.party(*author))
+                                .num("reply_to", *reply_to),
+                        ),
+                        E::MediaAdded { owner, size } => (
+                            "MediaAdded",
+                            out.raw("owner", &self.party(*owner)).num("size", *size),
+                        ),
+                        E::Log { topics, data } => (
+                            "Log",
+                            out.raw(
+                                "topics",
+                                &array(topics.iter().map(|t| format!("\"{}\"", hex(t)))),
+                            )
+                            .str("data", &hex(data)),
+                        ),
+                    };
+                    out.str("name", name).finish()
+                }),
+        )
+    }
+
+    /// One call frame (see `qwill_contracts::Frame`).
+    fn frame_json(&self, index: usize, frame: &qwill_contracts::Frame) -> String {
+        let kind = match frame.kind {
+            qwill_contracts::FrameKind::Call => "call",
+            qwill_contracts::FrameKind::View => "view",
+            qwill_contracts::FrameKind::Create => "create",
+        };
+        let mut out = Obj::new()
+            .num("index", index as u64)
+            .num("depth", u64::from(frame.depth))
+            .str("kind", kind)
+            .raw("from", &self.party(frame.from))
+            .raw("to", &self.party(frame.to))
+            .raw(
+                "value",
+                &array(frame.value.iter().map(|(asset, amount)| {
+                    let coin = Coin::from_asset(*asset).map_or("?", |c| c.symbol());
+                    Obj::new().str("coin", coin).big("amount", *amount).finish()
+                })),
+            )
+            .num("input_len", u64::from(frame.input_len))
+            .num("gas", frame.gas_used);
+        if let Some(method) = frame.method {
+            out = out.num("method", u64::from(method));
+        }
+        match frame.error {
+            Some(code) => out
+                .str("error", qwill_contracts::Error::code_name(code))
+                .flag("ok", false),
+            None => out.flag("ok", true),
+        }
+        .finish()
+    }
+
     /// The contracts that emitted events in a transaction, each once, in order.
     fn contracts_json(&self, emitters: &[Address]) -> String {
         let mut seen: Vec<Address> = Vec::new();
@@ -787,6 +922,17 @@ impl Node {
             .map(|b| self.block_json(&b, false));
         let mut out = Obj::new()
             .flag("ok", true)
+            .raw(
+                "calls",
+                &array(
+                    rec.report
+                        .calls
+                        .iter()
+                        .enumerate()
+                        .map(|(i, f)| self.frame_json(i, f)),
+                ),
+            )
+            .raw("events", &self.events_json(&rec.report.outcome))
             .raw("tx", &self.tx_json(&rec))
             .raw("logs", &self.logs_json(&rec.report.outcome));
         if let Some(block) = block {
@@ -896,7 +1042,8 @@ impl Node {
             .num(
                 "token_transfer_count",
                 explorer.index.token_transfer_count_of(address),
-            );
+            )
+            .num("internal_count", explorer.index.internal_count_of(address));
         if let Some(token) = explorer.index.token(address) {
             out = out.raw("token", &self.token_json(&token));
         }
@@ -1120,6 +1267,43 @@ impl Node {
             .flag("more", more)
             .raw("holders", &self.holders_json(&token, &holders))
             .finish())
+    }
+
+    /// `GET /api/explorer/internal?address=0x…&before=SEQ&limit=N`: calls
+    /// contracts made to or from `address` (not a transaction's own call),
+    /// newest first, each with its transaction.
+    fn explorer_internal(&self, request: &Request) -> Reply {
+        let address = self.account_address(need(request, "address")?)?;
+        let before = request.param("before").map_or(Ok(u64::MAX), |v| {
+            v.parse::<u64>().map_err(|_| bad("before"))
+        })?;
+        let want = limit(request);
+        let mut found = self
+            .explorer
+            .index
+            .internal_calls(address, before, want + 1);
+        let more = found.len() > want;
+        found.truncate(want);
+        let list = found.iter().filter_map(|(tx, i)| {
+            let frame = tx.report.calls.get(*i)?;
+            Some(
+                Obj::new()
+                    .str("tx", &hex(&tx.report.id))
+                    .num("seq", tx.seq)
+                    .num("slot", tx.slot)
+                    .num("time_ms", tx.time_ms)
+                    .raw("frame", &self.frame_json(*i, frame))
+                    .finish(),
+            )
+        });
+        let mut out = Obj::new()
+            .flag("ok", true)
+            .flag("more", more)
+            .raw("calls", &array(list));
+        if let (true, Some((last, _))) = (more, found.last()) {
+            out = out.num("next_before", last.seq);
+        }
+        Ok(out.finish())
     }
 
     /// `GET /api/explorer/token_transfers?token=0x…&address=0x…&before=SEQ&limit=N`:
@@ -1634,6 +1818,7 @@ pub fn handle(node: &Node, request: &Request) -> Option<Reply> {
         "/api/explorer/skips" => node.explorer_skips(request),
         "/api/explorer/epochs" => node.explorer_epochs(request),
         "/api/explorer/series" => node.explorer_series(request),
+        "/api/explorer/internal" => node.explorer_internal(request),
         "/api/explorer/fees" => node.explorer_fees(request),
         "/api/explorer/pending" => node.explorer_pending(request),
         _ => return None,

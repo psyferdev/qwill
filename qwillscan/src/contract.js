@@ -22,6 +22,7 @@ const TYPE_HINT = {
   u64: "a whole number",
   bool: "true or false",
   amount: "smallest units (1 coin = 1000000)",
+  units: "a whole number, in the token's smallest units",
   address: "0x and 40 hex digits",
   hash: "0x and 64 hex digits",
   string: "text",
@@ -33,7 +34,7 @@ function valueEl(v) {
   if (v.type === "address") return party({ address: v.value }, { full: true });
   if (v.type === "amount") return h("span", {}, `${group(v.value)} `, h("span", { class: "muted" }, `(${money(v.value)})`));
   if (v.type === "string") return h("q", { class: "said" }, v.value);
-  if (v.type === "u64" || v.type === "u8") return h("span", { class: "num" }, group(v.value));
+  if (v.type === "u64" || v.type === "u8" || v.type === "units") return h("span", { class: "num" }, group(v.value));
   return h("code", { class: "mono wrap" }, v.text ?? String(v.value));
 }
 

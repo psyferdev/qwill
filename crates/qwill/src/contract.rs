@@ -524,6 +524,11 @@ fn encode_one(options: &Options, out: Writer, kind: &str, text: &str) -> Result<
             _ => return Err("true or false".into()),
         }),
         "amount" => out.amount(amount(text)?),
+        // A count that is not QWL (a token's amounts): smallest units only.
+        "units" => out.amount(
+            text.parse()
+                .map_err(|_| "a whole number of the token's smallest units")?,
+        ),
         "address" => out.address(address(options, text)?),
         "string" => out.bytes(text.as_bytes()),
         "bytes" => out.bytes(&bytes_arg(text)?),
@@ -580,6 +585,7 @@ fn decode_values(kinds: &[&str], bytes: &[u8]) -> Result<Vec<String>> {
                 let a = r.amount().map_err(bad)?;
                 format!("{a} ({} {})", show_coins(a), Coin::Native.symbol())
             }
+            "units" => r.amount().map_err(bad)?.to_string(),
             "address" => r.address().map_err(bad)?.to_string(),
             "string" => format!("{:?}", String::from_utf8_lossy(r.bytes().map_err(bad)?)),
             _ => format!("0x{}", hex::encode(r.bytes().map_err(bad)?)),

@@ -359,6 +359,7 @@ impl Chain {
             kind: kind.clone(),
             outcome,
             fee,
+            calls: Vec::new(),
         };
         let refuse = |error: Error| {
             report(
@@ -672,6 +673,7 @@ impl Chain {
             kind: TxKind::Announce,
             outcome,
             fee: 0,
+            calls: Vec::new(),
         }
     }
 
@@ -743,6 +745,7 @@ impl Chain {
                 reason: error.to_string(),
             },
             fee: 0,
+            calls: Vec::new(),
         };
 
         let sender = match tx.sender(self.chain_id()) {
@@ -765,9 +768,12 @@ impl Chain {
         // the transfer (or asks the node to run the call, deploy or leave),
         // and refunds what was not used.
         let body = tx.body.encode();
+        // Frames left by an earlier dry run are not this transaction's.
+        self.contracts.take_last_calls();
         let applied = self
             .runtime
             .apply(world!(self, slot, Some(sender)), tx.nonce, &body);
+        let calls = self.contracts.take_last_calls();
         let (applied, effect) = match applied {
             Applied::Ran { applied, effect } => (applied, effect),
             Applied::Crashed {
@@ -793,6 +799,7 @@ impl Chain {
                     kind,
                     outcome,
                     fee,
+                    calls,
                 };
             }
         };
@@ -819,6 +826,7 @@ impl Chain {
             kind,
             outcome,
             fee: applied.fee,
+            calls,
         }
     }
 

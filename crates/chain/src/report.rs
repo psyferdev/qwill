@@ -91,6 +91,11 @@ pub struct TxReport {
     /// Coins (smallest units) this transaction paid. `0` for a rejected one,
     /// a rotation announcement, or a leave.
     pub fee: u128,
+    /// Every contract call it made, nested ones and failed ones included
+    /// (`qwill_contracts::Frame`), in the order they started. Empty for a
+    /// transaction that called no contract. For explorers: not part of what
+    /// the chain agrees on.
+    pub calls: Vec<qwill_contracts::Frame>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

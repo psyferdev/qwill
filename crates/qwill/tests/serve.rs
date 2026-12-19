@@ -831,6 +831,25 @@ fn the_explorer_follows_tokens_validators_and_epochs() {
     let _ = listed;
     let (_, tokens) = get(&node, "/api/explorer/tokens");
     let moon = first(&tokens, "address");
+
+    // The factory call's frames: the call, the create it made, and the new
+    // token's setup call inside that.
+    let (_, made) = get(&node, &format!("/api/explorer/token?address={moon}"));
+    let create_tx = first(&made, "tx");
+    let (_, tx) = get(&node, &format!("/api/explorer/tx?id={create_tx}"));
+    assert!(tx.contains("\"depth\":0,\"kind\":\"call\""), "{tx}");
+    assert!(tx.contains("\"depth\":1,\"kind\":\"create\""), "{tx}");
+    assert!(tx.contains("\"depth\":2,\"kind\":\"call\""), "{tx}");
+    for event in ["RoleGranted", "Transfer"] {
+        assert!(tx.contains(&format!("\"name\":\"{event}\"")), "{tx}");
+    }
+    let (_, internal) = get(&node, &format!("/api/explorer/internal?address={moon}"));
+    assert!(
+        internal.contains(&format!("\"tx\":\"{create_tx}\"")),
+        "{internal}"
+    );
+    let (_, page) = get(&node, &format!("/api/explorer/address?address={moon}"));
+    assert!(page.contains("\"internal_count\":2"), "{page}");
     assert!(tokens.contains("\"name\":\"Moon Coin\""), "{tokens}");
     assert!(tokens.contains("\"decimals\":6"), "{tokens}");
 

@@ -178,7 +178,7 @@ const CREATE = { id: 1, name: "create", args: [
   { name: "name", type: "string" },
   { name: "symbol", type: "string" },
   { name: "decimals", type: "u8" },
-  { name: "supply", type: "amount" },
+  { name: "supply", type: "units" },
 ] };
 
 /** The same rules the chain applies (Metadata::check), so a form never sends what will fail. */

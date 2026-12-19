@@ -8,6 +8,7 @@ import { go, searchForm, setNetwork, refreshFooter } from "./app.js";
 import { group, coins, money, COIN, short, ago, when, percent, plural, KINDS } from "./format.js";
 import { contractPanel, describeInput, logsTable, contractInfo } from "./contract.js";
 import { holdingsOf, transfersOf, tokenAmount } from "./chain.js";
+import { eventsList, callsTree, internalOf } from "./traces.js";
 
 const SLOT_MS_FALLBACK = 4000;
 
@@ -391,7 +392,11 @@ export async function tx(id) {
   ];
   const parts = [head("Transaction"), section(null, facts(rows))];
   if (t.kind === "call" && t.input !== undefined) parts.push(section("What it called", await describeInput(t.to.address, t.input)));
-  if (data.logs?.length) parts.push(section("Events", await logsTable(data.logs)));
+  if (data.calls?.length > 1 || data.calls?.some((c) => !c.ok)) {
+    parts.push(section("Internal calls", await callsTree(data.calls)));
+  }
+  if (data.events?.length) parts.push(section("Events", await eventsList(data.events)));
+  else if (data.logs?.length) parts.push(section("Events", await logsTable(data.logs)));
   return { title: `Transaction ${short(t.id, 10, 6)}`, el: h("div", {}, parts) };
 }
 
@@ -409,7 +414,8 @@ export async function address(who, q = new URLSearchParams()) {
   const a = await api.get(`/api/explorer/address?address=${encodeURIComponent(who)}`);
   const addr = a.account.address;
   const contractName = a.kind === "contract" ? (await contractInfo(addr))?.abi?.name : null;
-  const name = a.account.handle ? `@${a.account.handle}` : a.name || a.account.name || contractName;
+  const tokenName = a.token?.symbol ? `${a.token.name} (${a.token.symbol})` : null;
+  const name = a.account.handle ? `@${a.account.handle}` : a.name || a.account.name || tokenName || contractName;
   const mine = wallet.account() === addr;
   const rows = [
     ["Address", copyable(addr)],
@@ -442,18 +448,28 @@ export async function address(who, q = new URLSearchParams()) {
   if (a.kind === "contract") parts.push(await contractPanel(addr));
   const holdings = holdingsOf(a.tokens);
   if (holdings) parts.push(holdings);
-  // Transactions and token transfers, one tab at a time (as on Etherscan).
-  const tokensTab = q.get("tab") === "tokens" && a.token_transfer_count > 0;
-  const tabs = a.token_transfer_count
-    ? h(
-        "p",
-        { class: "tabs", role: "tablist" },
-        h("a", { href: `/address/${addr}`, role: "tab", "aria-selected": String(!tokensTab) }, `Transactions (${group(a.tx_count)})`),
-        h("a", { href: `/address/${addr}?tab=tokens`, role: "tab", "aria-selected": String(tokensTab) }, `Token transfers (${group(a.token_transfer_count)})`),
-      )
-    : null;
-  if (tokensTab) {
+  // Transactions, token transfers and internal calls, one tab at a time (as on Etherscan).
+  const tab = q.get("tab");
+  const tabList = [
+    ["", `Transactions (${group(a.tx_count)})`, true],
+    ["tokens", `Token transfers (${group(a.token_transfer_count || 0)})`, a.token_transfer_count > 0],
+    ["internal", `Internal calls (${group(a.internal_count || 0)})`, a.internal_count > 0],
+  ].filter(([, , shown]) => shown);
+  const current = tabList.some(([key]) => key === tab) ? tab : "";
+  const tabs =
+    tabList.length > 1
+      ? h(
+          "p",
+          { class: "tabs", role: "tablist" },
+          tabList.map(([key, text]) =>
+            h("a", { href: key ? `/address/${addr}?tab=${key}` : `/address/${addr}`, role: "tab", "aria-selected": String(key === current) }, text),
+          ),
+        )
+      : null;
+  if (current === "tokens") {
     parts.push(section(null, tabs, await transfersOf(addr, a.token_transfer_count)));
+  } else if (current === "internal") {
+    parts.push(section(null, tabs, await internalOf(addr, a.internal_count)));
   } else {
     parts.push(
       section(

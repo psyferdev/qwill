@@ -4,7 +4,9 @@
 // then each argument big-endian, with bytes and strings as a u32 length then
 // the bytes.
 
-const SIZES = { u8: 1, bool: 1, u64: 8, amount: 16 };
+// `amount` is QWL in smallest units; `units` is any other 16-byte count
+// (a token's amounts, in that token's own smallest units).
+const SIZES = { u8: 1, bool: 1, u64: 8, amount: 16, units: 16 };
 
 export const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -47,7 +49,8 @@ function readOne(r, type) {
       const v = r.big(1) !== 0n;
       return { type, value: v, text: String(v) };
     }
-    case "amount": {
+    case "amount":
+    case "units": {
       const v = r.big(16);
       return { type, value: v, text: v.toString() };
     }
@@ -135,6 +138,7 @@ function writeOne(out, type, text, name) {
     case "u8":
     case "u64":
     case "amount":
+    case "units":
       return putBig(out, bigOf(text, name), SIZES[type], name);
     case "bool": {
       const t = String(text).trim().toLowerCase();

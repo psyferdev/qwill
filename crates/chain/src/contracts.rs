@@ -118,9 +118,9 @@ pub fn token_code_hash() -> Hash {
 /// sign are listed, plus the views tools use most.
 const SPACES_ABI: &str = r#"{"qwill_abi":1,"name":"Spaces","methods":[{"id":1,"name":"create","kind":"call","payable":false,"args":[{"name":"name","type":"string"},{"name":"html","type":"string"},{"name":"js","type":"string"},{"name":"css","type":"string"}],"returns":["u64"]},{"id":2,"name":"update","kind":"call","payable":false,"args":[{"name":"space","type":"u64"},{"name":"name","type":"string"},{"name":"html","type":"string"},{"name":"js","type":"string"},{"name":"css","type":"string"}],"returns":[]},{"id":3,"name":"set","kind":"call","payable":false,"args":[{"name":"space","type":"u64"},{"name":"key","type":"string"},{"name":"value","type":"string"}],"returns":[]}],"events":[]}"#;
 const STREAMS_ABI: &str = r#"{"qwill_abi":1,"name":"Streams","methods":[{"id":1,"name":"claim_name","kind":"call","payable":false,"args":[{"name":"name","type":"string"}],"returns":[]},{"id":2,"name":"set_profile","kind":"call","payable":false,"args":[{"name":"display","type":"string"},{"name":"bio","type":"string"},{"name":"link","type":"string"},{"name":"avatar","type":"string"}],"returns":[]},{"id":3,"name":"post","kind":"call","payable":false,"args":[{"name":"text","type":"string"},{"name":"reply_to","type":"u64"},{"name":"media","type":"string"}],"returns":["u64"]},{"id":4,"name":"like","kind":"call","payable":false,"args":[{"name":"post","type":"u64"}],"returns":[]},{"id":5,"name":"unlike","kind":"call","payable":false,"args":[{"name":"post","type":"u64"}],"returns":[]},{"id":9,"name":"owner_of","kind":"view","payable":false,"args":[{"name":"name","type":"string"}],"returns":["address"]},{"id":11,"name":"post_count","kind":"view","payable":false,"args":[],"returns":["u64"]}],"events":[]}"#;
-const TOKENS_ABI: &str = r#"{"qwill_abi":1,"name":"Tokens","methods":[{"id":1,"name":"create","kind":"call","payable":false,"args":[{"name":"name","type":"string"},{"name":"symbol","type":"string"},{"name":"decimals","type":"u8"},{"name":"supply","type":"amount"}],"returns":["address"]},{"id":8,"name":"count","kind":"view","payable":false,"args":[],"returns":["u64"]},{"id":9,"name":"at","kind":"view","payable":false,"args":[{"name":"index","type":"u64"}],"returns":["address","address","u64"]}],"events":[]}"#;
+const TOKENS_ABI: &str = r#"{"qwill_abi":1,"name":"Tokens","methods":[{"id":1,"name":"create","kind":"call","payable":false,"args":[{"name":"name","type":"string"},{"name":"symbol","type":"string"},{"name":"decimals","type":"u8"},{"name":"supply","type":"units"}],"returns":["address"]},{"id":8,"name":"count","kind":"view","payable":false,"args":[],"returns":["u64"]},{"id":9,"name":"at","kind":"view","payable":false,"args":[{"name":"index","type":"u64"}],"returns":["address","address","u64"]}],"events":[]}"#;
 /// What a token made by `Tokens` answers to (`ManagedToken`).
-pub const TOKEN_ABI: &str = r#"{"qwill_abi":1,"name":"ManagedToken","methods":[{"id":1,"name":"transfer","kind":"call","payable":false,"args":[{"name":"to","type":"address"},{"name":"amount","type":"amount"}],"returns":[]},{"id":2,"name":"transfer_from","kind":"call","payable":false,"args":[{"name":"from","type":"address"},{"name":"to","type":"address"},{"name":"amount","type":"amount"}],"returns":[]},{"id":3,"name":"approve","kind":"call","payable":false,"args":[{"name":"spender","type":"address"},{"name":"amount","type":"amount"}],"returns":[]},{"id":4,"name":"burn","kind":"call","payable":false,"args":[{"name":"amount","type":"amount"}],"returns":[]},{"id":5,"name":"mint","kind":"call","payable":false,"args":[{"name":"to","type":"address"},{"name":"amount","type":"amount"}],"returns":[]},{"id":6,"name":"pause","kind":"call","payable":false,"args":[],"returns":[]},{"id":7,"name":"unpause","kind":"call","payable":false,"args":[],"returns":[]},{"id":8,"name":"total_supply","kind":"view","payable":false,"args":[],"returns":["amount"]},{"id":9,"name":"balance_of","kind":"view","payable":false,"args":[{"name":"account","type":"address"}],"returns":["amount"]},{"id":10,"name":"allowance","kind":"view","payable":false,"args":[{"name":"owner","type":"address"},{"name":"spender","type":"address"}],"returns":["amount"]},{"id":11,"name":"paused","kind":"view","payable":false,"args":[],"returns":["bool"]},{"id":12,"name":"name","kind":"view","payable":false,"args":[],"returns":["string"]},{"id":13,"name":"symbol","kind":"view","payable":false,"args":[],"returns":["string"]},{"id":14,"name":"decimals","kind":"view","payable":false,"args":[],"returns":["u8"]}],"events":[]}"#;
+pub const TOKEN_ABI: &str = r#"{"qwill_abi":1,"name":"ManagedToken","methods":[{"id":0,"name":"deploy","kind":"setup","payable":false,"args":[{"name":"admin","type":"address"},{"name":"initial_supply","type":"units"}],"returns":[]},{"id":15,"name":"deploy_with_metadata","kind":"setup","payable":false,"args":[{"name":"admin","type":"address"},{"name":"initial_supply","type":"units"},{"name":"name","type":"string"},{"name":"symbol","type":"string"},{"name":"decimals","type":"u8"}],"returns":[]},{"id":1,"name":"transfer","kind":"call","payable":false,"args":[{"name":"to","type":"address"},{"name":"amount","type":"units"}],"returns":[]},{"id":2,"name":"transfer_from","kind":"call","payable":false,"args":[{"name":"from","type":"address"},{"name":"to","type":"address"},{"name":"amount","type":"units"}],"returns":[]},{"id":3,"name":"approve","kind":"call","payable":false,"args":[{"name":"spender","type":"address"},{"name":"amount","type":"units"}],"returns":[]},{"id":4,"name":"burn","kind":"call","payable":false,"args":[{"name":"amount","type":"units"}],"returns":[]},{"id":5,"name":"mint","kind":"call","payable":false,"args":[{"name":"to","type":"address"},{"name":"amount","type":"units"}],"returns":[]},{"id":6,"name":"pause","kind":"call","payable":false,"args":[],"returns":[]},{"id":7,"name":"unpause","kind":"call","payable":false,"args":[],"returns":[]},{"id":8,"name":"total_supply","kind":"view","payable":false,"args":[],"returns":["units"]},{"id":9,"name":"balance_of","kind":"view","payable":false,"args":[{"name":"account","type":"address"}],"returns":["units"]},{"id":10,"name":"allowance","kind":"view","payable":false,"args":[{"name":"owner","type":"address"},{"name":"spender","type":"address"}],"returns":["units"]},{"id":11,"name":"paused","kind":"view","payable":false,"args":[],"returns":["bool"]},{"id":12,"name":"name","kind":"view","payable":false,"args":[],"returns":["string"]},{"id":13,"name":"symbol","kind":"view","payable":false,"args":[],"returns":["string"]},{"id":14,"name":"decimals","kind":"view","payable":false,"args":[],"returns":["u8"]}],"events":[]}"#;
 const MEDIA_ABI: &str = r#"{"qwill_abi":1,"name":"Media","methods":[{"id":1,"name":"add","kind":"call","payable":false,"args":[{"name":"cid","type":"bytes"},{"name":"size","type":"u64"},{"name":"type","type":"string"}],"returns":[]}],"events":[]}"#;
 
 /// A contract compiled into the node: the same function VM contracts run.
@@ -156,6 +156,9 @@ pub struct Registry {
     /// The chain this registry belongs to, for contract-message signatures.
     /// `None` outside a chain, where `ctx.verify` is unsupported.
     chain: Option<ChainId>,
+    /// The call frames of the last call or deploy run (`take_last_calls`).
+    /// For explorers; nothing on the chain reads it.
+    last_calls: std::cell::RefCell<Vec<qwill_contracts::Frame>>,
 }
 
 impl Registry {
@@ -297,6 +300,12 @@ impl Registry {
         registry.set_native_abi(native_code_hash(STREAMS_NAME), STREAMS_ABI);
         registry.set_native_abi(native_code_hash(MEDIA_NAME), MEDIA_ABI);
         Ok(registry)
+    }
+
+    /// The call frames of the last call or deploy this registry ran, leaving
+    /// none (see `qwill_contracts::Frame`).
+    pub fn take_last_calls(&self) -> Vec<qwill_contracts::Frame> {
+        std::mem::take(&mut *self.last_calls.borrow_mut())
     }
 
     /// The registry as a transaction sees it.
@@ -588,6 +597,7 @@ impl Registry {
             },
             input,
         );
+        *self.last_calls.borrow_mut() = journal.take_calls();
         let changes = outcome.result.is_ok().then(|| journal.finish());
         Ran { outcome, changes }
     }
@@ -620,6 +630,7 @@ impl Registry {
             },
             init,
         );
+        *self.last_calls.borrow_mut() = journal.take_calls();
         let changes = outcome.result.is_ok().then(|| journal.finish());
         Ran { outcome, changes }
     }
