@@ -61,11 +61,9 @@ pub enum Input {
     Faucet(Address),
     Join(String),
     Rotate(String),
-    /// A transaction the node signed itself (a faucet payment, the demo
-    /// traffic, a vote-key announcement), as its exact bytes. It comes just
-    /// before the line that made it; a replay uses these bytes instead of
-    /// signing again, because signing is randomized and the id would change
-    /// (QW-34).
+    /// A transaction the node signed itself, as its exact bytes, just before
+    /// the line that made it. Only journals from before the node's keys
+    /// signed deterministically have these; they are read, never written.
     Signed(Vec<u8>),
 }
 

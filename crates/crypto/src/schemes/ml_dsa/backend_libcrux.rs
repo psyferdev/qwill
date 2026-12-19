@@ -52,7 +52,17 @@ impl Scheme for MlDsaLibcrux {
     /// FIPS 204's key generation takes a 32-byte seed; random keys are just
     /// random seeds.
     fn generate_from_seed(&self, seed: &[u8; 32]) -> Result<Box<dyn Signer>> {
-        Ok(Box::new(Key(params::generate_key_pair(*seed))))
+        Ok(Box::new(Key(
+            params::generate_key_pair(*seed),
+            Signing::Hedged,
+        )))
+    }
+
+    fn generate_deterministic_from_seed(&self, seed: &[u8; 32]) -> Result<Box<dyn Signer>> {
+        Ok(Box::new(Key(
+            params::generate_key_pair(*seed),
+            Signing::Deterministic,
+        )))
     }
 
     /// libcrux keeps the key as plain bytes, so "preparing" is just a copy.
@@ -74,7 +84,16 @@ impl PreparedKey for Prepared {
 }
 
 // ── Secret key ──────────────────────────────────────────────────────────
-struct Key(KeyPair);
+struct Key(KeyPair, Signing);
+
+/// Where a signature's randomness comes from.
+#[derive(Clone, Copy)]
+enum Signing {
+    /// Fresh from the OS each time (FIPS 204's hedged variant).
+    Hedged,
+    /// All zeros (FIPS 204's deterministic variant).
+    Deterministic,
+}
 
 impl Signer for Key {
     fn public_key(&self) -> Vec<u8> {
@@ -82,7 +101,11 @@ impl Signer for Key {
     }
 
     fn sign(&mut self, msg: &[u8]) -> Result<Vec<u8>> {
-        let sig = params::sign(&self.0.signing_key, msg, CTX, random()?)
+        let randomness = match self.1 {
+            Signing::Hedged => random()?,
+            Signing::Deterministic => [0u8; 32],
+        };
+        let sig = params::sign(&self.0.signing_key, msg, CTX, randomness)
             .map_err(|_| Error::Backend("libcrux: signing failed"))?;
         Ok(sig.as_slice().to_vec())
     }

@@ -223,7 +223,7 @@ impl Devnet {
         let secret = config.secret;
         let mut chain_wallet = |name: &str| -> Result<Address> {
             let seed = key_seed(secret.as_ref(), WALLET_DOMAIN, name);
-            let wallet = Wallet::new(name, &seed)?;
+            let wallet = Wallet::devnet(name, &seed)?;
             let address = wallet.address;
             system.insert(name.to_string());
             wallets.push(wallet);
@@ -401,7 +401,7 @@ impl Devnet {
             return Err(Error::BadName(name));
         }
         let seed = key_seed(self.secret.as_ref(), WALLET_DOMAIN, &name);
-        let wallet = Wallet::new(&name, &seed)?;
+        let wallet = Wallet::devnet(&name, &seed)?;
         let address = wallet.address;
         self.wallets.push(wallet);
         self.inputs.push(Input::Wallet(name));
@@ -525,14 +525,14 @@ impl Devnet {
         Ok((signed.0, Tx::Signed(signed.1)))
     }
 
-    /// A transaction the node just signed itself. Played live, it is journaled
-    /// as its exact bytes (`Input::Signed`). Replaying, the bytes recorded the
-    /// first time are used instead, so the id stays the same (QW-34); they
-    /// must say the same thing as `fresh` (only the signature may differ).
+    /// A transaction the node just signed itself. The node's keys sign
+    /// deterministically (`Wallet::devnet`, `Validator`), so a replay makes
+    /// the very same bytes and the id stays the same (QW-34): nothing needs
+    /// recording. A journal written while these were recorded (`X` lines)
+    /// still replays: the recorded bytes are used, once checked to say the
+    /// same thing as `fresh`.
     fn own(&mut self, fresh: Tx) -> Tx {
         let Some(recorded) = self.tape.pop_front() else {
-            // (A replay clears what it records: the journal has it already.)
-            self.inputs.push(Input::Signed(fresh.encode()));
             return fresh;
         };
         if same_content(&recorded, &fresh) {

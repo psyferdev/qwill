@@ -29,6 +29,19 @@ pub trait Scheme: Sync {
         Err(Error::Backend("this scheme cannot derive keys from a seed"))
     }
 
+    /// Like `generate_from_seed`, but the key signs **deterministically**:
+    /// the same message always gets the same signature (for ML-DSA, FIPS 204's
+    /// deterministic variant, with all-zero signing randomness).
+    ///
+    /// For keys whose every signature must be made again bit for bit, such as
+    /// a test network that replays its journal. Hedged signing (the default)
+    /// is safer against fault and side-channel attacks on the signing
+    /// machine, so use this only for keys whose seed already sits on that
+    /// machine anyway. The default says no.
+    fn generate_deterministic_from_seed(&self, _seed: &[u8; 32]) -> Result<Box<dyn Signer>> {
+        Err(Error::Backend("this scheme cannot sign deterministically"))
+    }
+
     /// Decodes `pk` once and precomputes whatever verification needs.
     /// Reuse the result for every later signature from the same key.
     fn prepare(&self, pk: &[u8]) -> Result<Box<dyn PreparedKey>>;

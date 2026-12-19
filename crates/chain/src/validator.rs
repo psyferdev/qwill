@@ -123,7 +123,9 @@ impl Validator {
         chain: ChainId,
     ) -> Result<(Self, Vec<u8>)> {
         let scheme = DEFAULT_BACKEND;
-        let mut identity = scheme.generate_from_seed(seed)?;
+        // The devnet's own validator: it signs deterministically, so a replay
+        // makes the same announcements and transactions (QW-34).
+        let mut identity = scheme.generate_deterministic_from_seed(seed)?;
         let address = address_of(scheme.id(), &identity.public_key());
 
         // The first key comes from the seed, like the identity: a devnet

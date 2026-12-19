@@ -198,17 +198,38 @@ fn a_journal_whose_signed_line_does_not_match_is_refused() {
         net.step();
     }
     let journal = net.take_inputs();
-    // Swap the first two transactions the node signed: same kind of thing,
-    // wrong order, so the replay must notice rather than build another chain.
-    let signed: Vec<usize> = journal
+    assert!(
+        !journal
+            .iter()
+            .any(|i| matches!(i, qwill_chain::Input::Signed(_))),
+        "the node's keys sign deterministically, so nothing is recorded"
+    );
+    // An older journal could carry the node's own transactions (`X` lines).
+    // One that is not what the node makes at that point is refused.
+    let mut stranger = qwill_chain::Wallet::new("stranger", &[9; 32]).unwrap();
+    let foreign = stranger
+        .sign_tx(
+            net.chain().chain_id(),
+            0,
+            Body::Transfer {
+                coin: Coin::Native,
+                to: net.address_of("alice").unwrap(),
+                amount: 1,
+            },
+        )
+        .unwrap();
+    let mut tampered = journal.clone();
+    let second_step = tampered
         .iter()
         .enumerate()
-        .filter(|(_, i)| matches!(i, qwill_chain::Input::Signed(_)))
+        .filter(|(_, i)| matches!(i, qwill_chain::Input::Step { .. }))
+        .nth(1)
         .map(|(n, _)| n)
-        .collect();
-    assert!(signed.len() >= 2, "the demo traffic signs transactions");
-    let mut tampered = journal.clone();
-    tampered.swap(signed[0], signed[1]);
+        .unwrap();
+    tampered.insert(
+        second_step,
+        qwill_chain::Input::Signed(qwill_chain::Tx::Signed(foreign).encode()),
+    );
 
     let mut again = Devnet::new(&config).unwrap();
     let refused = tampered.iter().any(|input| again.replay(input).is_err());

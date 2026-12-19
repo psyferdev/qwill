@@ -92,3 +92,35 @@ fn both_backends_agree_on_valid_and_corrupted_signatures() {
     }
     assert_eq!(checked, 8 * 360);
 }
+
+#[test]
+fn deterministic_signing_is_repeatable_and_the_same_in_both_backends() {
+    use qwill_crypto::schemes::ml_dsa::{MlDsaFips204, MlDsaLibcrux};
+    use qwill_crypto::Scheme;
+    for seed in [[0u8; 32], [7; 32], [255; 32]] {
+        let mut libcrux = MlDsaLibcrux
+            .generate_deterministic_from_seed(&seed)
+            .unwrap();
+        let mut fips = MlDsaFips204
+            .generate_deterministic_from_seed(&seed)
+            .unwrap();
+        assert_eq!(libcrux.public_key(), fips.public_key());
+        for message in [&b""[..], b"qwill", &[9u8; 1000][..]] {
+            let a = libcrux.sign(message).unwrap();
+            assert_eq!(a, libcrux.sign(message).unwrap(), "the same every time");
+            assert_eq!(a, fips.sign(message).unwrap(), "both backends agree");
+            MlDsaFips204
+                .verify(&libcrux.public_key(), message, &a)
+                .unwrap();
+            MlDsaLibcrux
+                .verify(&fips.public_key(), message, &a)
+                .unwrap();
+        }
+    }
+    // The ordinary keys stay hedged: two signatures of one message differ.
+    let mut hedged = MlDsaLibcrux.generate_from_seed(&[7; 32]).unwrap();
+    assert_ne!(
+        hedged.sign(b"qwill").unwrap(),
+        hedged.sign(b"qwill").unwrap()
+    );
+}

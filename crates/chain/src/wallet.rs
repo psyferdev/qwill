@@ -29,7 +29,22 @@ pub struct Wallet {
 
 impl Wallet {
     pub fn new(name: &str, seed: &[u8; 32]) -> Result<Self> {
-        let identity = DEFAULT_BACKEND.generate_from_seed(seed)?;
+        Self::with_identity(name, DEFAULT_BACKEND.generate_from_seed(seed)?)
+    }
+
+    /// A wallet the devnet holds itself (the faucet, the chain's own
+    /// wallets, named devnet wallets): it signs deterministically, so a
+    /// replayed journal makes the very same transactions, with the same ids
+    /// (QW-34). Its seed is on the node anyway. People's own wallets use
+    /// `new`, which signs hedged.
+    pub fn devnet(name: &str, seed: &[u8; 32]) -> Result<Self> {
+        Self::with_identity(
+            name,
+            DEFAULT_BACKEND.generate_deterministic_from_seed(seed)?,
+        )
+    }
+
+    fn with_identity(name: &str, identity: Box<dyn Signer>) -> Result<Self> {
         Ok(Self {
             name: name.to_string(),
             address: address_of(DEFAULT_BACKEND.id(), &identity.public_key()),

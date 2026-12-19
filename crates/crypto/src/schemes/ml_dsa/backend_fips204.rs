@@ -39,12 +39,17 @@ impl Scheme for MlDsaFips204 {
 
     fn generate(&self) -> Result<Box<dyn Signer>> {
         let (_pk, sk) = params::try_keygen().map_err(Error::Backend)?;
-        Ok(Box::new(Key(sk)))
+        Ok(Box::new(Key(sk, false)))
     }
 
     fn generate_from_seed(&self, seed: &[u8; 32]) -> Result<Box<dyn Signer>> {
         let (_pk, sk) = params::KG::keygen_from_seed(seed);
-        Ok(Box::new(Key(sk)))
+        Ok(Box::new(Key(sk, false)))
+    }
+
+    fn generate_deterministic_from_seed(&self, seed: &[u8; 32]) -> Result<Box<dyn Signer>> {
+        let (_pk, sk) = params::KG::keygen_from_seed(seed);
+        Ok(Box::new(Key(sk, true)))
     }
 
     /// Decoding expands the public matrix, which is the costly part of
@@ -71,7 +76,9 @@ impl PreparedKey for Prepared {
 }
 
 // ── Secret key ──────────────────────────────────────────────────────────
-struct Key(params::PrivateKey);
+/// The key, and whether it signs deterministically (FIPS 204's variant with
+/// all-zero signing randomness) rather than hedged.
+struct Key(params::PrivateKey, bool);
 
 impl Signer for Key {
     fn public_key(&self) -> Vec<u8> {
@@ -79,7 +86,12 @@ impl Signer for Key {
     }
 
     fn sign(&mut self, msg: &[u8]) -> Result<Vec<u8>> {
-        let sig = self.0.try_sign(msg, CTX).map_err(Error::Backend)?;
+        let sig = if self.1 {
+            self.0.try_sign_with_seed(&[0u8; 32], msg, CTX)
+        } else {
+            self.0.try_sign(msg, CTX)
+        }
+        .map_err(Error::Backend)?;
         Ok(sig.to_vec())
     }
 }
