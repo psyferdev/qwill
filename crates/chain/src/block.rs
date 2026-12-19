@@ -14,7 +14,8 @@
 //!   vote**, however many machines are running. (The chain also refuses a
 //!   vote key another account already holds, see `votekeys.rs`.)
 
-use crate::codec::Put;
+use crate::codec::{Put, Reader};
+use crate::error::{Error, Result};
 use crate::hash::{shake, Hash};
 use crate::settings::{BLOCK_DOMAIN, VOTE_DOMAIN};
 use crate::tx::Tx;
@@ -37,8 +38,45 @@ pub struct Block {
 }
 
 impl Block {
+    /// The block as bytes, for the network and for storage: the same fields
+    /// its id hashes, in the same order.
+    pub fn encode(&self) -> Vec<u8> {
+        self.fields().finish()
+    }
+
+    /// Reads exactly what `encode` wrote.
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let mut reader = Reader::new(bytes);
+        let slot = reader.u64("slot")?;
+        let parent = reader.take_array::<32>("parent")?;
+        let proposer = reader.address("proposer")?;
+        let time_ms = reader.u64("block time")?;
+        let state_root = reader.take_array::<32>("state root")?;
+        let count = reader.u32("number of transactions")? as usize;
+        if count > crate::settings::MAX_TXS_PER_BLOCK {
+            return Err(Error::BlockTooBig("too many transactions"));
+        }
+        let mut txs = Vec::with_capacity(count);
+        for _ in 0..count {
+            txs.push(Tx::decode(&reader.bytes("transaction")?)?);
+        }
+        reader.finish("block (extra bytes at the end)")?;
+        Ok(Self {
+            slot,
+            parent,
+            proposer,
+            time_ms,
+            state_root,
+            txs,
+        })
+    }
+
     /// The block's id.
     pub fn hash(&self) -> Hash {
+        shake(BLOCK_DOMAIN, &[&self.fields().finish()])
+    }
+
+    fn fields(&self) -> Put {
         let mut put = Put::new()
             .u64(self.slot)
             .raw(&self.parent)
@@ -49,7 +87,7 @@ impl Block {
         for tx in &self.txs {
             put = put.bytes(&tx.encode());
         }
-        shake(BLOCK_DOMAIN, &[&put.finish()])
+        put
     }
 }
 
@@ -66,4 +104,19 @@ pub struct Vote {
 /// The exact bytes `voter`'s vote key signs to vote for `block` in `slot`.
 pub fn vote_message(voter: Address, slot: u64, block: &Hash) -> Vec<u8> {
     [VOTE_DOMAIN, &voter.0, &slot.to_le_bytes(), block].concat()
+}
+
+impl Vote {
+    /// The vote as bytes, for the network.
+    pub fn encode(&self) -> Vec<u8> {
+        crate::slashing::write_vote(Put::new(), self).finish()
+    }
+
+    /// Reads exactly what `encode` wrote. The signature is not checked here.
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let mut reader = Reader::new(bytes);
+        let vote = crate::slashing::read_vote(&mut reader)?;
+        reader.finish("vote (extra bytes at the end)")?;
+        Ok(vote)
+    }
 }

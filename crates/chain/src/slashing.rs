@@ -104,14 +104,14 @@ impl Evidence {
     }
 }
 
-fn write_vote(put: Put, vote: &Vote) -> Put {
+pub(crate) fn write_vote(put: Put, vote: &Vote) -> Put {
     put.address(vote.voter)
         .u64(vote.slot)
         .raw(&vote.block)
         .bytes(&vote.signature)
 }
 
-fn read_vote(reader: &mut Reader) -> Result<Vote> {
+pub(crate) fn read_vote(reader: &mut Reader) -> Result<Vote> {
     Ok(Vote {
         voter: reader.address("voter")?,
         slot: reader.u64("vote slot")?,

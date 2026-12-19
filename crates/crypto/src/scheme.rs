@@ -59,7 +59,7 @@ pub trait Scheme: Sync {
 }
 
 /// A secret key that can sign.
-pub trait Signer {
+pub trait Signer: Send {
     /// The encoded public key matching this secret key.
     fn public_key(&self) -> Vec<u8>;
 
