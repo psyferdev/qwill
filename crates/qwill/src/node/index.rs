@@ -16,8 +16,15 @@
 //!   compact binary form of `TxReport` (see `encode_report`). It is not a
 //!   format anything else reads, and the file never outlives a restart, so it
 //!   can change freely.
-//! - Amounts are `u128`, beyond SQLite's integers, so they are stored as
-//!   16-byte big-endian blobs and added up in Rust.
+//! - **Amounts.** QWL amounts (fees, rewards) are SQLite integers, so they
+//!   can be summed in SQL: the whole supply is 10^14 smallest units, far below
+//!   2^63. Token amounts can be anything up to 2^128, so they are 16-byte
+//!   big-endian blobs: added up in Rust, and since big-endian blobs sort like
+//!   the numbers they hold, `ORDER BY balance DESC` still ranks holders.
+//! - **Tokens are found by their events**, as on any explorer: a contract
+//!   that emits `Transfer` is a token, and its balances, holders and supply
+//!   are what those events add up to. The name, symbol and decimals are read
+//!   from the contract when it is first seen (see `Explorer::record`).
 
 use qwill_chain::{Coin, Finalized, Hash, Reward, TxKind, TxOutcome, TxReport};
 use qwill_contracts::{Address, Event, ADDRESS_LEN};
@@ -41,9 +48,58 @@ CREATE TABLE blocks (
     first_seq   INTEGER NOT NULL,
     tx_count    INTEGER NOT NULL,
     gas         INTEGER NOT NULL,
-    fees        BLOB NOT NULL,
+    fees        INTEGER NOT NULL,
+    minted      INTEGER NOT NULL,
     extra       BLOB NOT NULL
 );
+CREATE INDEX blocks_by_proposer ON blocks (proposer, slot);
+CREATE TABLE skips (
+    slot     INTEGER PRIMARY KEY,
+    leader   BLOB,
+    reason   TEXT NOT NULL,
+    seen_ms  INTEGER NOT NULL
+);
+CREATE INDEX skips_by_leader ON skips (leader, slot);
+CREATE TABLE rewards (
+    who     BLOB NOT NULL,
+    slot    INTEGER NOT NULL,
+    points  INTEGER NOT NULL,
+    amount  INTEGER NOT NULL,
+    fees    INTEGER NOT NULL,
+    PRIMARY KEY (who, slot)
+) WITHOUT ROWID;
+CREATE TABLE tokens (
+    address    BLOB PRIMARY KEY,
+    name       TEXT,
+    symbol     TEXT,
+    decimals   INTEGER,
+    supply     BLOB NOT NULL,
+    holders    INTEGER NOT NULL,
+    transfers  INTEGER NOT NULL,
+    first_seq  INTEGER NOT NULL,
+    creator    BLOB
+) WITHOUT ROWID;
+CREATE INDEX tokens_by_symbol ON tokens (symbol COLLATE NOCASE);
+CREATE TABLE token_balances (
+    token    BLOB NOT NULL,
+    holder   BLOB NOT NULL,
+    balance  BLOB NOT NULL,
+    PRIMARY KEY (token, holder)
+) WITHOUT ROWID;
+CREATE INDEX token_balances_by_holder ON token_balances (holder);
+CREATE INDEX token_balances_by_size ON token_balances (token, balance);
+CREATE TABLE token_transfers (
+    seq       INTEGER NOT NULL,
+    idx       INTEGER NOT NULL,
+    token     BLOB NOT NULL,
+    sender    BLOB NOT NULL,
+    receiver  BLOB NOT NULL,
+    amount    BLOB NOT NULL,
+    PRIMARY KEY (seq, idx)
+) WITHOUT ROWID;
+CREATE INDEX token_transfers_by_token ON token_transfers (token, seq);
+CREATE INDEX token_transfers_by_sender ON token_transfers (sender, seq);
+CREATE INDEX token_transfers_by_receiver ON token_transfers (receiver, seq);
 CREATE TABLE txs (
     seq      INTEGER PRIMARY KEY,
     id       BLOB NOT NULL UNIQUE,
@@ -99,6 +155,60 @@ pub struct TxRec {
     pub time_ms: u64,
     pub seen_ms: u64,
     pub report: TxReport,
+}
+
+/// A token, as its `Transfer` events describe it.
+pub struct TokenRec {
+    pub address: Address,
+    pub name: Option<String>,
+    pub symbol: Option<String>,
+    pub decimals: Option<u8>,
+    pub supply: u128,
+    pub holders: u64,
+    pub transfers: u64,
+    pub first_seq: u64,
+    pub creator: Option<Address>,
+}
+
+/// One token `Transfer` event, with where it happened.
+pub struct TransferRec {
+    pub seq: u64,
+    pub index: usize,
+    pub token: Address,
+    pub from: Address,
+    pub to: Address,
+    pub amount: u128,
+    pub slot: u64,
+    pub time_ms: u64,
+    pub tx: Hash,
+}
+
+/// A slot where no block became final.
+pub struct SkipRec {
+    pub slot: u64,
+    pub leader: Option<Address>,
+    pub reason: String,
+    pub seen_ms: u64,
+}
+
+/// One validator's reward in one slot.
+pub struct RewardRec {
+    pub slot: u64,
+    pub points: u64,
+    pub amount: u128,
+    pub fees: u128,
+}
+
+/// What an epoch's blocks add up to.
+pub struct EpochRec {
+    pub epoch: u64,
+    pub blocks: u64,
+    pub skipped: u64,
+    pub txs: u64,
+    pub fees: u128,
+    pub minted: u128,
+    pub first_ms: u64,
+    pub last_ms: u64,
 }
 
 /// One `Log` event found by `Index::logs`.
@@ -184,7 +294,8 @@ impl Index {
 
     // ── Writing ─────────────────────────────────────────────────────────
     /// Adds a final block and its transactions, numbered from `first_seq`.
-    /// `involved` names the accounts each transaction is about.
+    /// `involved` names the accounts each transaction is about. Returns the
+    /// tokens seen for the first time (for `set_token_metadata`).
     pub fn add_block(
         &mut self,
         slot: u64,
@@ -193,27 +304,74 @@ impl Index {
         first_seq: u64,
         seen_ms: u64,
         involved: impl Fn(&TxReport) -> Vec<Address>,
-    ) {
-        let result = if self.batching {
-            self.write_block(slot, validators, done, first_seq, seen_ms, &involved)
-        } else {
-            self.db
-                .execute_batch("BEGIN")
-                .and_then(|()| {
-                    self.write_block(slot, validators, done, first_seq, seen_ms, &involved)
-                })
-                .and_then(|()| self.db.execute_batch("COMMIT"))
-        };
+    ) -> Vec<Address> {
+        let result = self.in_transaction(|index| {
+            index.write_block(slot, validators, done, first_seq, seen_ms, &involved)
+        });
         match result {
-            Ok(()) => {
+            Ok(new_tokens) => {
                 self.blocks += 1;
                 self.oldest.get_or_insert(slot);
+                new_tokens
             }
             Err(e) => {
-                if !self.batching {
-                    let _ = self.db.execute_batch("ROLLBACK");
-                }
                 eprintln!("qwill: the explorer index could not record slot {slot}: {e}");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Notes a slot that ended without a final block.
+    pub fn add_skip(&mut self, slot: u64, leader: Option<Address>, reason: &str, seen_ms: u64) {
+        let result = self.in_transaction(|index| {
+            index
+                .db
+                .prepare_cached(
+                    "INSERT OR REPLACE INTO skips (slot, leader, reason, seen_ms) VALUES (?1, ?2, ?3, ?4)",
+                )?
+                .execute(params![
+                    int(slot),
+                    leader.map(|l| l.0.to_vec()),
+                    reason,
+                    int(seen_ms)
+                ])
+                .map(|_| ())
+        });
+        if let Err(e) = result {
+            eprintln!("qwill: the explorer index could not record skipped slot {slot}: {e}");
+        }
+    }
+
+    /// Stores what a token says it is (`None`: it would not say).
+    pub fn set_token_metadata(&mut self, token: Address, metadata: Option<(String, String, u8)>) {
+        let Some((name, symbol, decimals)) = metadata else {
+            return;
+        };
+        let result = self.in_transaction(|index| {
+            index
+                .db
+                .prepare_cached(
+                    "UPDATE tokens SET name = ?2, symbol = ?3, decimals = ?4 WHERE address = ?1",
+                )?
+                .execute(params![&token.0[..], name, symbol, i64::from(decimals)])
+                .map(|_| ())
+        });
+        if let Err(e) = result {
+            eprintln!("qwill: the explorer index could not label token {token}: {e}");
+        }
+    }
+
+    /// Runs `write` in a transaction of its own, unless a batch is open.
+    fn in_transaction<T>(&mut self, write: impl FnOnce(&Self) -> Sql<T>) -> Sql<T> {
+        if self.batching {
+            return write(self);
+        }
+        self.db.execute_batch("BEGIN")?;
+        match write(self) {
+            Ok(value) => self.db.execute_batch("COMMIT").map(|()| value),
+            Err(e) => {
+                let _ = self.db.execute_batch("ROLLBACK");
+                Err(e)
             }
         }
     }
@@ -226,12 +384,13 @@ impl Index {
         first_seq: u64,
         seen_ms: u64,
         involved: &impl Fn(&TxReport) -> Vec<Address>,
-    ) -> Sql<()> {
+    ) -> Sql<Vec<Address>> {
+        let minted: u128 = done.rewards.iter().map(|r| r.amount).sum();
         self.db
             .prepare_cached(
                 "INSERT INTO blocks (slot, hash, parent, proposer, time_ms, seen_ms, validators,
-                 quorum, bad_votes, first_seq, tx_count, gas, fees, extra)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                 quorum, bad_votes, first_seq, tx_count, gas, fees, minted, extra)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             )?
             .execute(params![
                 int(slot),
@@ -246,9 +405,23 @@ impl Index {
                 int(first_seq),
                 done.txs.len() as i64,
                 int(done.gas_used),
-                &done.fees.to_be_bytes()[..],
+                coins(done.fees),
+                coins(minted),
                 encode_extra(done),
             ])?;
+        let mut add_reward = self.db.prepare_cached(
+            "INSERT OR REPLACE INTO rewards (who, slot, points, amount, fees) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for r in &done.rewards {
+            add_reward.execute(params![
+                &r.who.0[..],
+                int(slot),
+                int(r.points),
+                coins(r.amount),
+                coins(r.fees)
+            ])?;
+        }
+        let mut new_tokens = Vec::new();
         let mut add_tx = self.db.prepare_cached(
             "INSERT INTO txs (seq, id, slot, idx, time_ms, seen_ms, report)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -275,16 +448,118 @@ impl Index {
             }
             if let Some((events, emitters)) = events_of(&tx.outcome) {
                 for (i, (event, emitter)) in events.iter().zip(emitters).enumerate() {
-                    if let Event::Log { topics, .. } = event {
-                        add_log.execute(params![
-                            int(seq),
-                            i as i64,
-                            &emitter.0[..],
-                            topics.first().map(|t| &t[..]),
-                        ])?;
+                    match event {
+                        Event::Log { topics, .. } => {
+                            add_log.execute(params![
+                                int(seq),
+                                i as i64,
+                                &emitter.0[..],
+                                topics.first().map(|t| &t[..]),
+                            ])?;
+                        }
+                        Event::Transfer { from, to, amount }
+                            if self.token_transfer(
+                                seq, i, *emitter, *from, *to, *amount, tx.sender,
+                            )? =>
+                        {
+                            new_tokens.push(*emitter);
+                        }
+                        _ => {}
                     }
                 }
             }
+        }
+        Ok(new_tokens)
+    }
+
+    /// Records one token `Transfer` and moves the balances it describes.
+    /// Returns whether the token is new.
+    #[allow(clippy::too_many_arguments)]
+    fn token_transfer(
+        &self,
+        seq: u64,
+        index: usize,
+        token: Address,
+        from: Address,
+        to: Address,
+        amount: u128,
+        sender: Option<Address>,
+    ) -> Sql<bool> {
+        let new = self
+            .db
+            .prepare_cached(
+                "INSERT OR IGNORE INTO tokens (address, supply, holders, transfers, first_seq, creator)
+                 VALUES (?1, ?2, 0, 0, ?3, ?4)",
+            )?
+            .execute(params![
+                &token.0[..],
+                &0u128.to_be_bytes()[..],
+                int(seq),
+                sender.map(|s| s.0.to_vec())
+            ])?
+            == 1;
+        self.db
+            .prepare_cached(
+                "INSERT OR REPLACE INTO token_transfers (seq, idx, token, sender, receiver, amount)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?
+            .execute(params![
+                int(seq),
+                index as i64,
+                &token.0[..],
+                &from.0[..],
+                &to.0[..],
+                &amount.to_be_bytes()[..]
+            ])?;
+        // A contract's events are its own word: they are added up as given,
+        // saturating rather than failing on a token whose events do not.
+        let mut holders: i64 = 0;
+        if !from.is_zero() {
+            let had = self.token_balance(token, from)?;
+            let left = had.saturating_sub(amount);
+            holders -= i64::from(had > 0 && left == 0);
+            self.set_token_balance(token, from, left)?;
+        }
+        if !to.is_zero() {
+            let had = self.token_balance(token, to)?;
+            holders += i64::from(had == 0 && amount > 0);
+            self.set_token_balance(token, to, had.saturating_add(amount))?;
+        }
+        let supply = self.token(token).map_or(0, |t| t.supply);
+        let supply = match (from.is_zero(), to.is_zero()) {
+            (true, false) => supply.saturating_add(amount),
+            (false, true) => supply.saturating_sub(amount),
+            _ => supply,
+        };
+        self.db
+            .prepare_cached(
+                "UPDATE tokens SET supply = ?2, holders = max(0, holders + ?3), transfers = transfers + 1
+                 WHERE address = ?1",
+            )?
+            .execute(params![&token.0[..], &supply.to_be_bytes()[..], holders])?;
+        Ok(new)
+    }
+
+    fn token_balance(&self, token: Address, holder: Address) -> Sql<u128> {
+        let found: Option<Vec<u8>> = self
+            .db
+            .prepare_cached("SELECT balance FROM token_balances WHERE token = ?1 AND holder = ?2")?
+            .query_row(params![&token.0[..], &holder.0[..]], |r| r.get(0))
+            .optional()?;
+        Ok(found.map_or(0, |b| amount_of(&b)))
+    }
+
+    fn set_token_balance(&self, token: Address, holder: Address, balance: u128) -> Sql<()> {
+        if balance == 0 {
+            self.db
+                .prepare_cached("DELETE FROM token_balances WHERE token = ?1 AND holder = ?2")?
+                .execute(params![&token.0[..], &holder.0[..]])?;
+        } else {
+            self.db
+                .prepare_cached(
+                    "INSERT OR REPLACE INTO token_balances (token, holder, balance) VALUES (?1, ?2, ?3)",
+                )?
+                .execute(params![&token.0[..], &holder.0[..], &balance.to_be_bytes()[..]])?;
         }
         Ok(())
     }
@@ -424,6 +699,307 @@ impl Index {
         run().unwrap_or_default()
     }
 
+    // ── Validators ──────────────────────────────────────────────────────
+    /// Blocks `proposer` made, below `before`, newest first.
+    pub fn blocks_by(&self, proposer: Address, before: u64, limit: usize) -> Vec<BlockRec> {
+        self.many_blocks(
+            "WHERE proposer = ?1 AND slot < ?2 ORDER BY slot DESC LIMIT ?3",
+            params![&proposer.0[..], int(before), limit as i64],
+        )
+    }
+
+    /// The last block `proposer` made.
+    pub fn last_block_by(&self, proposer: Address) -> Option<u64> {
+        self.db
+            .prepare_cached("SELECT max(slot) FROM blocks WHERE proposer = ?1")
+            .and_then(|mut s| s.query_row(params![&proposer.0[..]], |r| r.get::<_, Option<i64>>(0)))
+            .ok()
+            .flatten()
+            .map(|s| s as u64)
+    }
+
+    /// Slots without a final block, below `before`, newest first; only
+    /// those `leader` led when given.
+    pub fn skips(&self, leader: Option<Address>, before: u64, limit: usize) -> Vec<SkipRec> {
+        let row = |r: &rusqlite::Row| {
+            let leader: Option<Vec<u8>> = r.get(1)?;
+            Ok(SkipRec {
+                slot: r.get::<_, i64>(0)? as u64,
+                leader: leader.and_then(|l| Address::from_slice(&l)),
+                reason: r.get(2)?,
+                seen_ms: r.get::<_, i64>(3)? as u64,
+            })
+        };
+        let run = || -> Sql<Vec<SkipRec>> {
+            match leader {
+                Some(who) => self
+                    .db
+                    .prepare_cached(
+                        "SELECT slot, leader, reason, seen_ms FROM skips
+                         WHERE leader = ?1 AND slot < ?2 ORDER BY slot DESC LIMIT ?3",
+                    )?
+                    .query_map(params![&who.0[..], int(before), limit as i64], row)?
+                    .collect(),
+                None => self
+                    .db
+                    .prepare_cached(
+                        "SELECT slot, leader, reason, seen_ms FROM skips
+                         WHERE slot < ?1 ORDER BY slot DESC LIMIT ?2",
+                    )?
+                    .query_map(params![int(before), limit as i64], row)?
+                    .collect(),
+            }
+        };
+        run().unwrap_or_default()
+    }
+
+    /// `who`'s rewards below slot `before`, newest first.
+    pub fn rewards_of(&self, who: Address, before: u64, limit: usize) -> Vec<RewardRec> {
+        let run = || -> Sql<Vec<RewardRec>> {
+            self.db
+                .prepare_cached(
+                    "SELECT slot, points, amount, fees FROM rewards
+                     WHERE who = ?1 AND slot < ?2 ORDER BY slot DESC LIMIT ?3",
+                )?
+                .query_map(params![&who.0[..], int(before), limit as i64], |r| {
+                    Ok(RewardRec {
+                        slot: r.get::<_, i64>(0)? as u64,
+                        points: r.get::<_, i64>(1)? as u64,
+                        amount: r.get::<_, i64>(2)? as u128,
+                        fees: r.get::<_, i64>(3)? as u128,
+                    })
+                })?
+                .collect()
+        };
+        run().unwrap_or_default()
+    }
+
+    /// Epochs below `before`, newest first, with what their slots added up to.
+    /// Counted from 0 here (`slot / slots_per_epoch`); the chain counts
+    /// from 1 (`epoch_of`), and the API reports the chain's numbers.
+    pub fn epochs(&self, slots_per_epoch: u64, before: u64, limit: usize) -> Vec<EpochRec> {
+        let per = int(slots_per_epoch.max(1));
+        let run = || -> Sql<Vec<EpochRec>> {
+            let mut epochs: Vec<EpochRec> = self
+                .db
+                .prepare_cached(
+                    "SELECT slot / ?1 AS e, count(*), sum(tx_count), sum(fees), sum(minted),
+                            min(time_ms), max(time_ms)
+                     FROM blocks WHERE slot / ?1 < ?2 GROUP BY e ORDER BY e DESC LIMIT ?3",
+                )?
+                .query_map(params![per, int(before), limit as i64], |r| {
+                    Ok(EpochRec {
+                        epoch: r.get::<_, i64>(0)? as u64,
+                        blocks: r.get::<_, i64>(1)? as u64,
+                        skipped: 0,
+                        txs: r.get::<_, i64>(2)? as u64,
+                        fees: r.get::<_, i64>(3)? as u128,
+                        minted: r.get::<_, i64>(4)? as u128,
+                        first_ms: r.get::<_, i64>(5)? as u64,
+                        last_ms: r.get::<_, i64>(6)? as u64,
+                    })
+                })?
+                .collect::<Sql<_>>()?;
+            let mut skipped = self.db.prepare_cached(
+                "SELECT count(*) FROM skips WHERE slot >= ?1 * ?2 AND slot < (?1 + 1) * ?2",
+            )?;
+            for epoch in &mut epochs {
+                epoch.skipped = skipped
+                    .query_row(params![int(epoch.epoch), per], |r| r.get::<_, i64>(0))?
+                    as u64;
+            }
+            Ok(epochs)
+        };
+        run().unwrap_or_default()
+    }
+
+    // ── Tokens ──────────────────────────────────────────────────────────
+    pub fn token(&self, address: Address) -> Option<TokenRec> {
+        self.many_tokens("WHERE address = ?1", params![&address.0[..]])
+            .pop()
+    }
+
+    /// Tokens with this symbol (any case), most holders first.
+    pub fn tokens_by_symbol(&self, symbol: &str) -> Vec<TokenRec> {
+        self.many_tokens(
+            "WHERE symbol = ?1 COLLATE NOCASE ORDER BY holders DESC LIMIT 20",
+            params![symbol],
+        )
+    }
+
+    /// Tokens, most holders first, skipping `offset`.
+    pub fn tokens(&self, offset: usize, limit: usize) -> Vec<TokenRec> {
+        self.many_tokens(
+            "ORDER BY holders DESC, transfers DESC, first_seq ASC LIMIT ?1 OFFSET ?2",
+            params![limit as i64, offset as i64],
+        )
+    }
+
+    pub fn token_count(&self) -> u64 {
+        self.count("SELECT count(*) FROM tokens", [])
+    }
+
+    /// A token's biggest holders, skipping `offset`.
+    pub fn token_holders(
+        &self,
+        token: Address,
+        offset: usize,
+        limit: usize,
+    ) -> Vec<(Address, u128)> {
+        let run = || -> Sql<Vec<(Address, u128)>> {
+            self.db
+                .prepare_cached(
+                    "SELECT holder, balance FROM token_balances WHERE token = ?1
+                     ORDER BY balance DESC LIMIT ?2 OFFSET ?3",
+                )?
+                .query_map(params![&token.0[..], limit as i64, offset as i64], |r| {
+                    let holder: Vec<u8> = r.get(0)?;
+                    let balance: Vec<u8> = r.get(1)?;
+                    Ok((
+                        Address::from_slice(&holder).unwrap_or(Address::ZERO),
+                        amount_of(&balance),
+                    ))
+                })?
+                .collect()
+        };
+        run().unwrap_or_default()
+    }
+
+    /// The tokens `holder` has a balance of, most widely held tokens first.
+    pub fn holdings(&self, holder: Address) -> Vec<(TokenRec, u128)> {
+        let run = || -> Sql<Vec<(Address, u128)>> {
+            self.db
+                .prepare_cached(
+                    "SELECT token, balance FROM token_balances WHERE holder = ?1 LIMIT 500",
+                )?
+                .query_map(params![&holder.0[..]], |r| {
+                    let token: Vec<u8> = r.get(0)?;
+                    let balance: Vec<u8> = r.get(1)?;
+                    Ok((
+                        Address::from_slice(&token).unwrap_or(Address::ZERO),
+                        amount_of(&balance),
+                    ))
+                })?
+                .collect()
+        };
+        let mut out: Vec<(TokenRec, u128)> = run()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(token, balance)| Some((self.token(token)?, balance)))
+            .collect();
+        out.sort_by_key(|(token, _)| std::cmp::Reverse(token.holders));
+        out
+    }
+
+    /// Token transfers numbered below `before`, newest first: of `token`
+    /// when given, to or from `address` when given.
+    pub fn token_transfers(
+        &self,
+        token: Option<Address>,
+        address: Option<Address>,
+        before: u64,
+        limit: usize,
+    ) -> Vec<TransferRec> {
+        let mut sql = String::from(
+            "SELECT x.seq, x.idx, x.token, x.sender, x.receiver, x.amount, t.slot, t.time_ms, t.id
+             FROM token_transfers x JOIN txs t ON t.seq = x.seq WHERE x.seq < ?1",
+        );
+        if token.is_some() {
+            sql.push_str(" AND x.token = ?3");
+        }
+        if address.is_some() {
+            sql.push_str(" AND (x.sender = ?4 OR x.receiver = ?4)");
+        }
+        sql.push_str(" ORDER BY x.seq DESC, x.idx DESC LIMIT ?2");
+        let before = int(before);
+        let limit = limit as i64;
+        let token = token.map(|t| t.0.to_vec());
+        let address = address.map(|a| a.0.to_vec());
+        let null = rusqlite::types::Null;
+        let mut args: Vec<&dyn rusqlite::ToSql> = vec![&before, &limit];
+        match (&token, &address) {
+            (Some(t), Some(a)) => {
+                args.push(t);
+                args.push(a);
+            }
+            (Some(t), None) => args.push(t),
+            (None, Some(a)) => {
+                args.push(&null);
+                args.push(a);
+            }
+            (None, None) => {}
+        }
+        let run = || -> Sql<Vec<TransferRec>> {
+            let mut statement = self.db.prepare_cached(&sql)?;
+            let rows = statement.query_map(args.as_slice(), |r| {
+                let address = |i: usize| -> Sql<Address> {
+                    let bytes: Vec<u8> = r.get(i)?;
+                    Ok(Address::from_slice(&bytes).unwrap_or(Address::ZERO))
+                };
+                let amount: Vec<u8> = r.get(5)?;
+                let tx: Vec<u8> = r.get(8)?;
+                Ok(TransferRec {
+                    seq: r.get::<_, i64>(0)? as u64,
+                    index: r.get::<_, i64>(1)? as usize,
+                    token: address(2)?,
+                    from: address(3)?,
+                    to: address(4)?,
+                    amount: amount_of(&amount),
+                    slot: r.get::<_, i64>(6)? as u64,
+                    time_ms: r.get::<_, i64>(7)? as u64,
+                    tx: tx.try_into().unwrap_or([0; 32]),
+                })
+            })?;
+            rows.collect()
+        };
+        run().unwrap_or_default()
+    }
+
+    /// How many token transfers are to or from `address`.
+    pub fn token_transfer_count_of(&self, address: Address) -> u64 {
+        self.count(
+            "SELECT count(*) FROM token_transfers WHERE sender = ?1 OR receiver = ?1",
+            params![&address.0[..]],
+        )
+    }
+
+    fn many_tokens(&self, filter: &str, args: impl rusqlite::Params) -> Vec<TokenRec> {
+        let run = || -> Sql<Vec<TokenRec>> {
+            self.db
+                .prepare_cached(&format!(
+                    "SELECT address, name, symbol, decimals, supply, holders, transfers, first_seq,
+                            creator FROM tokens {filter}"
+                ))?
+                .query_map(args, |r| {
+                    let address: Vec<u8> = r.get(0)?;
+                    let supply: Vec<u8> = r.get(4)?;
+                    let creator: Option<Vec<u8>> = r.get(8)?;
+                    Ok(TokenRec {
+                        address: Address::from_slice(&address).unwrap_or(Address::ZERO),
+                        name: r.get(1)?,
+                        symbol: r.get(2)?,
+                        decimals: r
+                            .get::<_, Option<i64>>(3)?
+                            .and_then(|d| u8::try_from(d).ok()),
+                        supply: amount_of(&supply),
+                        holders: r.get::<_, i64>(5)? as u64,
+                        transfers: r.get::<_, i64>(6)? as u64,
+                        first_seq: r.get::<_, i64>(7)? as u64,
+                        creator: creator.and_then(|c| Address::from_slice(&c)),
+                    })
+                })?
+                .collect()
+        };
+        run().unwrap_or_default()
+    }
+
+    fn count(&self, sql: &str, args: impl rusqlite::Params) -> u64 {
+        self.db
+            .prepare_cached(sql)
+            .and_then(|mut s| s.query_row(args, |r| r.get::<_, i64>(0)))
+            .map_or(0, |n| n as u64)
+    }
+
     fn one_block(&self, filter: &str, args: impl rusqlite::Params) -> Option<BlockRec> {
         self.db
             .prepare_cached(&format!("{BLOCK_COLUMNS} {filter}"))
@@ -479,14 +1055,13 @@ impl Index {
 }
 
 const BLOCK_COLUMNS: &str = "SELECT slot, hash, parent, proposer, time_ms, seen_ms, validators,
-    quorum, bad_votes, first_seq, tx_count, gas, fees, extra FROM blocks";
+    quorum, bad_votes, first_seq, tx_count, gas, fees, minted, extra FROM blocks";
 
 fn block_row(r: &rusqlite::Row) -> Sql<BlockRec> {
     let hash: Vec<u8> = r.get(1)?;
     let parent: Vec<u8> = r.get(2)?;
     let proposer: Vec<u8> = r.get(3)?;
-    let fees: Vec<u8> = r.get(12)?;
-    let extra: Vec<u8> = r.get(13)?;
+    let extra: Vec<u8> = r.get(14)?;
     let (voters, absent, rewards, released) = decode_extra(&extra).unwrap_or_default();
     Ok(BlockRec {
         slot: r.get::<_, i64>(0)? as u64,
@@ -501,7 +1076,7 @@ fn block_row(r: &rusqlite::Row) -> Sql<BlockRec> {
         first_seq: r.get::<_, i64>(9)? as u64,
         tx_count: r.get::<_, i64>(10)? as usize,
         gas: r.get::<_, i64>(11)? as u64,
-        fees: fees.try_into().map(u128::from_be_bytes).unwrap_or(0),
+        fees: r.get::<_, i64>(12)? as u128,
         voters,
         absent,
         rewards,
@@ -512,6 +1087,16 @@ fn block_row(r: &rusqlite::Row) -> Sql<BlockRec> {
 /// SQLite integers are signed; ours never come near 2^63.
 fn int(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+/// A QWL amount as an SQLite integer (the whole supply fits many times over).
+fn coins(n: u128) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+/// A 16-byte big-endian token amount.
+fn amount_of(bytes: &[u8]) -> u128 {
+    bytes.try_into().map(u128::from_be_bytes).unwrap_or(0)
 }
 
 fn events_of(outcome: &TxOutcome) -> Option<(&Vec<Event>, &Vec<Address>)> {

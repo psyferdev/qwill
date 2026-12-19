@@ -230,7 +230,7 @@ impl Node {
 
     /// Counts a played slot and keeps it for the pages.
     fn absorb(&mut self, report: &SlotReport, seen_ms: u64) {
-        self.explorer.record(report, seen_ms);
+        self.explorer.record(report, seen_ms, self.net.chain());
         self.played += 1;
         match &report.result {
             SlotResult::Finalized(_) => self.finalized += 1,

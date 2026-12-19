@@ -9,6 +9,7 @@ import { h, fill } from "./dom.js";
 import * as nodeApi from "./node.js";
 import * as wallet from "./wallet.js";
 import * as pages from "./pages.js";
+import * as chain from "./chain.js";
 import { setCoin, short } from "./format.js";
 
 nodeApi.adoptFromLocation();
@@ -20,9 +21,16 @@ const ROUTES = [
   [/^\/block\/(0x[0-9a-fA-F]{64})$/, ([hash]) => pages.block({ hash })],
   [/^\/txs$/, (_, q) => pages.txs(q)],
   [/^\/tx\/(0x[0-9a-fA-F]{64})$/, ([id]) => pages.tx(id)],
-  [/^\/address\/([^/]+)$/, ([who]) => pages.address(decodeURIComponent(who))],
+  [/^\/address\/([^/]+)$/, ([who], q) => pages.address(decodeURIComponent(who), q)],
   [/^\/contracts$/, () => pages.contracts()],
   [/^\/holders$/, (_, q) => pages.holders(q)],
+  [/^\/tokens$/, (_, q) => chain.tokens(q)],
+  [/^\/tokens\/new$/, () => chain.createToken()],
+  [/^\/token\/(0x[0-9a-fA-F]{40})$/, ([address], q) => chain.token(address.toLowerCase(), q)],
+  [/^\/validators$/, () => chain.validators()],
+  [/^\/validator\/([^/]+)$/, ([who]) => chain.validator(decodeURIComponent(who))],
+  [/^\/epochs$/, (_, q) => chain.epochs(q)],
+  [/^\/skipped$/, (_, q) => chain.skipped(q)],
   [/^\/settings$/, () => pages.settings()],
   [/^\/search$/, (_, q) => pages.search(q.get("q") || "")],
 ];
@@ -69,6 +77,8 @@ async function render() {
 const NAV = [
   ["/blocks", "Blocks"],
   ["/txs", "Transactions"],
+  ["/tokens", "Tokens"],
+  ["/validators", "Validators"],
   ["/contracts", "Contracts"],
   ["/holders", "Holders"],
 ];
@@ -87,7 +97,7 @@ export function searchForm(big = false) {
   const input = h("input", {
     type: "search",
     name: "q",
-    placeholder: big ? "An address, @name, transaction, block hash or slot" : "Search",
+    placeholder: big ? "An address, @name, token symbol, transaction, block hash or slot" : "Search",
     "aria-label": "Search Qwill",
     autocomplete: "off",
     spellcheck: "false",

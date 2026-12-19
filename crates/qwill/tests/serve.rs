@@ -797,6 +797,107 @@ fn the_explorer_keeps_every_block_and_id_across_a_restart() {
     std::fs::remove_dir_all(&dir).expect("cleans up");
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn the_explorer_follows_tokens_validators_and_epochs() {
+    use qwill_contracts::{method as token, tokens_method, Writer};
+    let node = start(&[]);
+    let factory = qwill_chain::tokens_address().to_string();
+
+    // Alice makes a token through the factory, then sends some to bob.
+    let create = Writer::new()
+        .byte(tokens_method::CREATE)
+        .bytes(b"Moon Coin")
+        .bytes(b"MOON")
+        .byte(6)
+        .amount(1_000_000)
+        .finish();
+    let (status, _, sent) = raw(
+        &node,
+        "POST",
+        &format!("/api/contract/send?address={factory}&from=alice"),
+        &[],
+        &form(&[("input", &hex(&create))]),
+    );
+    assert_eq!(status, 200, "{sent}");
+    let listed = wait_for(&node, "the token to be indexed", |_| {
+        get(&node, "/api/explorer/tokens")
+            .1
+            .contains("\"symbol\":\"MOON\"")
+    });
+    let _ = listed;
+    let (_, tokens) = get(&node, "/api/explorer/tokens");
+    let moon = first(&tokens, "address");
+    assert!(tokens.contains("\"name\":\"Moon Coin\""), "{tokens}");
+    assert!(tokens.contains("\"decimals\":6"), "{tokens}");
+
+    let (_, bob_page) = get(&node, "/api/explorer/address?address=bob");
+    let bob = first(&bob_page, "address");
+    let send = Writer::new()
+        .byte(token::TRANSFER)
+        .address(qwill_contracts::Address::from_slice(&decode(&bob[2..])).unwrap())
+        .amount(250)
+        .finish();
+    let (status, _, sent) = raw(
+        &node,
+        "POST",
+        &format!("/api/contract/send?address={moon}&from=alice"),
+        &[],
+        &form(&[("input", &hex(&send))]),
+    );
+    assert_eq!(status, 200, "{sent}");
+    let token = wait_for(&node, "two holders", |_| {
+        get(&node, &format!("/api/explorer/token?address={moon}"))
+            .1
+            .contains("\"holders\":2")
+    });
+    let _ = token;
+    let (_, token) = get(&node, &format!("/api/explorer/token?address={moon}"));
+    assert!(token.contains("\"supply\":\"1000000\""), "{token}");
+    assert!(token.contains("\"balance\":\"999750\""), "{token}");
+    assert!(token.contains("\"balance\":\"250\""), "{token}");
+
+    // Bob's page lists the holding; the symbol finds the token.
+    let (_, page) = get(&node, "/api/explorer/address?address=bob");
+    assert!(page.contains("\"symbol\":\"MOON\""), "{page}");
+    assert!(page.contains("\"token_transfer_count\":1"), "{page}");
+    let (status, found) = get(&node, "/api/explorer/search?q=moon");
+    assert_eq!(status, 200, "{found}");
+    assert!(found.contains("\"kind\":\"token\""), "{found}");
+    let (_, moves) = get(&node, "/api/explorer/token_transfers?address=bob");
+    assert!(moves.contains("\"amount\":\"250\""), "{moves}");
+
+    // Validators: every founder, with its counters.
+    let (_, validators) = get(&node, "/api/explorer/validators");
+    for name in ["alice", "bob", "carol", "dave"] {
+        assert!(
+            validators.contains(&format!("\"name\":\"{name}\"")),
+            "{validators}"
+        );
+    }
+    assert!(validators.contains("\"uptime_permille\":"), "{validators}");
+    let (status, alice) = get(&node, "/api/explorer/validator?address=alice");
+    assert_eq!(status, 200, "{alice}");
+    assert!(alice.contains("\"blocks\":["), "{alice}");
+
+    // Epochs: the first one (the chain counts from 1) is under way.
+    let (_, epochs) = get(&node, "/api/explorer/epochs");
+    assert!(epochs.contains("\"epoch\":1"), "{epochs}");
+    assert!(epochs.contains("\"current\":true"), "{epochs}");
+    let (status, _) = get(&node, "/api/explorer/skips");
+    assert_eq!(status, 200);
+}
+
+fn decode(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex"))
+        .collect()
+}
+
 #[test]
 fn a_public_node_signs_for_nobody_and_opens_only_what_it_was_told() {
     let dir = std::env::temp_dir().join(format!("qwill-serve-public-{}", std::process::id()));

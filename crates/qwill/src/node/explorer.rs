@@ -30,12 +30,12 @@
 
 use super::actions::{parse_address, Reply};
 use super::http::Request;
-use super::index::{BlockRec, Index, TxRec};
+use super::index::{BlockRec, Index, SkipRec, TokenRec, TransferRec, TxRec};
 use super::json::{array, Obj};
 use super::state::Node;
 use qwill_chain::{
     epoch_of, spaces_address, Chain, Coin, Finalized, Hash, SlotReport, SlotResult, TxKind,
-    TxOutcome, TxReport, FEE_POOL, MAX_TXS_PER_BLOCK, SLOT_SECONDS,
+    TxOutcome, TxReport, FEE_POOL, MAX_TXS_PER_BLOCK, SLOTS_PER_EPOCH, SLOT_SECONDS,
 };
 use qwill_contracts::Address;
 use std::collections::VecDeque;
@@ -109,7 +109,9 @@ impl Explorer {
 
     /// Records one played slot. `seen_ms` is the node's clock, milliseconds
     /// since 1970.
-    pub fn record(&mut self, report: &SlotReport, seen_ms: u64) {
+    /// `chain` is the chain as this slot left it: new tokens' names are read
+    /// from it.
+    pub fn record(&mut self, report: &SlotReport, seen_ms: u64, chain: &Chain) {
         let (finalized, txs, gas, voters) = match &report.result {
             SlotResult::Finalized(done) => (true, done.txs.len(), done.gas_used, done.voters.len()),
             SlotResult::Skipped { .. } => (false, 0, 0, 0),
@@ -126,12 +128,26 @@ impl Explorer {
             voters,
             validators: report.validators,
         });
-        if let SlotResult::Finalized(done) = &report.result {
-            self.record_block(report, done, seen_ms);
+        match &report.result {
+            SlotResult::Finalized(done) => {
+                for token in self.record_block(report, done, seen_ms) {
+                    self.index
+                        .set_token_metadata(token, read_token_metadata(chain, token));
+                }
+            }
+            SlotResult::Skipped { leader, reason } => {
+                self.index.add_skip(report.slot, *leader, reason, seen_ms);
+            }
         }
     }
 
-    fn record_block(&mut self, report: &SlotReport, done: &Finalized, seen_ms: u64) {
+    /// Returns the tokens seen for the first time.
+    fn record_block(
+        &mut self,
+        report: &SlotReport,
+        done: &Finalized,
+        seen_ms: u64,
+    ) -> Vec<Address> {
         let first_seq = self.next_seq;
         self.next_seq += done.txs.len() as u64;
         for tx in &done.txs {
@@ -150,8 +166,48 @@ impl Explorer {
             first_seq,
             seen_ms,
             involved,
-        );
+        )
     }
+}
+
+/// What a token says it is: its `name`, `symbol` and `decimals` views (as
+/// `ManagedToken` and the `Tokens` factory's tokens answer them), read
+/// without changing anything. `None` if it does not answer all three, or
+/// answers with something no page should show.
+fn read_token_metadata(chain: &Chain, token: Address) -> Option<(String, String, u8)> {
+    use qwill_contracts::{method, Reader};
+    let ask = |method: u8| {
+        chain
+            .contracts
+            .dry_run(token, Address::ZERO, chain.next_slot(), 200_000, &[method])
+            .ok()?
+            .result
+            .ok()
+    };
+    let text = |method: u8| {
+        let bytes = ask(method)?;
+        let mut reader = Reader::new(&bytes);
+        let text = std::str::from_utf8(reader.bytes().ok()?).ok()?.to_string();
+        reader.end().ok()?;
+        let fits = qwill_contracts::TokenMetadata {
+            name: text.as_bytes().to_vec(),
+            symbol: b"X".to_vec(),
+            decimals: 0,
+        }
+        .check()
+        .is_ok();
+        fits.then_some(text)
+    };
+    let name = text(method::NAME)?;
+    let symbol = text(method::SYMBOL)?;
+    // A symbol must be what the factory allows too: letters and digits.
+    let symbol_ok = (1..=qwill_contracts::MAX_TOKEN_SYMBOL_LEN).contains(&symbol.len())
+        && symbol.bytes().all(|b| b.is_ascii_alphanumeric());
+    let decimals = match ask(method::DECIMALS)?.as_slice() {
+        [d] if *d <= qwill_contracts::MAX_TOKEN_DECIMALS => *d,
+        _ => return None,
+    };
+    symbol_ok.then_some((name, symbol, decimals))
 }
 
 /// Every account a transaction is about: who sent it and who it touched.
@@ -345,6 +401,15 @@ impl Node {
             named.str("name", &name)
         } else {
             named
+        };
+        // A token says its symbol.
+        let named = if address == qwill_chain::tokens_address() {
+            named.str("name", "tokens")
+        } else {
+            match self.explorer.index.token(address).and_then(|t| t.symbol) {
+                Some(symbol) => named.str("token", &symbol),
+                None => named,
+            }
         };
         // The name the account took on the chain, which the pages show as @handle.
         match super::streams::chain_name(self, address) {
@@ -631,6 +696,7 @@ impl Node {
             .num("validators", chain.seats.voting_at(now) as u64)
             .num("accounts", chain.ledger.len() as u64)
             .num("contracts", chain.contracts.list().len() as u64)
+            .num("tokens", explorer.index.token_count())
             .num("blocks_recorded", explorer.index.blocks())
             .num("oldest_recorded_slot", explorer.index.oldest().unwrap_or(0))
             .finish()
@@ -800,6 +866,25 @@ impl Node {
         out = out
             .num("tx_count", explorer.index.tx_count_of(address))
             .raw("txs", &array(recent.iter().map(|t| self.tx_json(t))));
+        // Tokens it holds, and the token's own numbers when it is one.
+        let holdings = explorer.index.holdings(address);
+        out = out
+            .raw(
+                "tokens",
+                &array(holdings.iter().map(|(token, balance)| {
+                    Obj::new()
+                        .raw("token", &self.token_label(token.address))
+                        .big("balance", *balance)
+                        .finish()
+                })),
+            )
+            .num(
+                "token_transfer_count",
+                explorer.index.token_transfer_count_of(address),
+            );
+        if let Some(token) = explorer.index.token(address) {
+            out = out.raw("token", &self.token_json(&token));
+        }
         Ok(out.finish())
     }
 
@@ -879,13 +964,368 @@ impl Node {
             }
             return Err("no block or transaction has that id".to_string());
         }
+        if let Ok(address) = self.account_address(q) {
+            return found("address", address.to_string());
+        }
+        // Not an account: a token symbol, meaning the most widely held token
+        // with it (accounts come first, so a token cannot take a name's place).
+        if q.len() <= qwill_contracts::MAX_TOKEN_SYMBOL_LEN
+            && q.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            if let Some(token) = explorer.index.tokens_by_symbol(q).first() {
+                return found("token", token.address.to_string());
+            }
+        }
         match self.account_address(q) {
             Ok(address) => found("address", address.to_string()),
             Err(_) => Err(format!(
-                "nothing matches `{q}`: try a slot number, a name, an address (0x and 40 hex digits) or a transaction or block id (0x and 64 hex digits)"
+                "nothing matches `{q}`: try a slot number, a name, a token symbol, an address (0x and 40 hex digits) or a transaction or block id (0x and 64 hex digits)"
             )),
         }
     }
+}
+
+// ── Tokens, validators, epochs ──────────────────────────────────────────
+impl Node {
+    fn token_json(&self, t: &TokenRec) -> String {
+        let mut out = Obj::new()
+            .raw("token", &self.party(t.address))
+            .big("supply", t.supply)
+            .num("holders", t.holders)
+            .num("transfers", t.transfers)
+            .num("first_seq", t.first_seq);
+        out = match (&t.name, &t.symbol, t.decimals) {
+            (Some(name), Some(symbol), Some(decimals)) => out
+                .str("name", name)
+                .str("symbol", symbol)
+                .num("decimals", u64::from(decimals)),
+            _ => out
+                .raw("name", "null")
+                .raw("symbol", "null")
+                .raw("decimals", "null"),
+        };
+        out = match t.creator {
+            Some(creator) => out.raw("creator", &self.party(creator)),
+            None => out.raw("creator", "null"),
+        };
+        out.finish()
+    }
+
+    /// A token in a list of transfers: just what labels the amount.
+    fn token_label(&self, address: Address) -> String {
+        let mut out = Obj::new().str("address", &address.to_string());
+        if let Some(t) = self.explorer.index.token(address) {
+            if let (Some(name), Some(symbol), Some(decimals)) = (t.name, t.symbol, t.decimals) {
+                out = out
+                    .str("name", &name)
+                    .str("symbol", &symbol)
+                    .num("decimals", u64::from(decimals));
+            }
+        }
+        out.finish()
+    }
+
+    fn transfer_json(&self, x: &TransferRec) -> String {
+        Obj::new()
+            .num("seq", x.seq)
+            .num("index", x.index as u64)
+            .str("tx", &hex(&x.tx))
+            .num("slot", x.slot)
+            .num("time_ms", x.time_ms)
+            .raw("token", &self.token_label(x.token))
+            .raw("from", &self.party(x.from))
+            .raw("to", &self.party(x.to))
+            .big("amount", x.amount)
+            .finish()
+    }
+
+    /// `GET /api/explorer/tokens?page=N&limit=N`: every token, most holders first.
+    fn explorer_tokens(&self, request: &Request) -> Reply {
+        let want = limit(request);
+        let page = page(request)?;
+        let index = &self.explorer.index;
+        let mut found = index.tokens(page * want, want + 1);
+        let more = found.len() > want;
+        found.truncate(want);
+        Ok(Obj::new()
+            .flag("ok", true)
+            .flag("more", more)
+            .num("total", index.token_count())
+            .str("factory", &qwill_chain::tokens_address().to_string())
+            .raw("tokens", &array(found.iter().map(|t| self.token_json(t))))
+            .finish())
+    }
+
+    /// `GET /api/explorer/token?address=0x…`: one token, its biggest holders
+    /// and latest transfers.
+    fn explorer_token(&self, request: &Request) -> Reply {
+        let address = self.account_address(need(request, "address")?)?;
+        let index = &self.explorer.index;
+        let token = index
+            .token(address)
+            .ok_or("that address has never moved a token: no Transfer events from it")?;
+        let holders = index.token_holders(address, 0, 50);
+        let transfers = index.token_transfers(Some(address), None, u64::MAX, 25);
+        Ok(Obj::new()
+            .flag("ok", true)
+            .raw("token", &self.token_json(&token))
+            .raw("holders", &self.holders_json(&token, &holders))
+            .raw(
+                "transfers",
+                &array(transfers.iter().map(|x| self.transfer_json(x))),
+            )
+            .finish())
+    }
+
+    fn holders_json(&self, token: &TokenRec, holders: &[(Address, u128)]) -> String {
+        array(holders.iter().map(|(who, balance)| {
+            let share = (balance.saturating_mul(10_000))
+                .checked_div(token.supply)
+                .and_then(|s| u64::try_from(s).ok())
+                .unwrap_or(0);
+            Obj::new()
+                .raw("account", &self.party(*who))
+                .big("balance", *balance)
+                .num("share_x100", share)
+                .finish()
+        }))
+    }
+
+    /// `GET /api/explorer/token_holders?address=0x…&page=N&limit=N`.
+    fn explorer_token_holders(&self, request: &Request) -> Reply {
+        let address = self.account_address(need(request, "address")?)?;
+        let index = &self.explorer.index;
+        let token = index.token(address).ok_or("not a token")?;
+        let want = limit(request);
+        let mut holders = index.token_holders(address, page(request)? * want, want + 1);
+        let more = holders.len() > want;
+        holders.truncate(want);
+        Ok(Obj::new()
+            .flag("ok", true)
+            .flag("more", more)
+            .raw("holders", &self.holders_json(&token, &holders))
+            .finish())
+    }
+
+    /// `GET /api/explorer/token_transfers?token=0x…&address=0x…&before=SEQ&limit=N`:
+    /// token transfers, newest first; of one token, and/or to or from one account.
+    fn explorer_token_transfers(&self, request: &Request) -> Reply {
+        let token = match request.param("token") {
+            Some(t) if !t.is_empty() => Some(self.account_address(t)?),
+            _ => None,
+        };
+        let address = match request.param("address") {
+            Some(a) if !a.is_empty() => Some(self.account_address(a)?),
+            _ => None,
+        };
+        let before = request.param("before").map_or(Ok(u64::MAX), |v| {
+            v.parse::<u64>().map_err(|_| bad("before"))
+        })?;
+        let want = limit(request);
+        let mut found = self
+            .explorer
+            .index
+            .token_transfers(token, address, before, want + 1);
+        let more = found.len() > want;
+        found.truncate(want);
+        let mut out = Obj::new().flag("ok", true).flag("more", more).raw(
+            "transfers",
+            &array(found.iter().map(|x| self.transfer_json(x))),
+        );
+        if let (true, Some(last)) = (more, found.last()) {
+            // The next page starts below this transaction (its other events
+            // were all shown: a page never splits a transaction's last one).
+            out = out.num("next_before", last.seq);
+        }
+        Ok(out.finish())
+    }
+
+    /// What the chain and the index know about one validator.
+    fn validator_stats_json(&self, who: Address) -> String {
+        let chain = self.net.chain();
+        let now = chain.next_slot();
+        let mut out = Obj::new().raw("account", &self.party(who));
+        out = match chain.seats.get(who) {
+            Some(seat) => {
+                let mut seat_json = Obj::new()
+                    .big("bond", seat.bond)
+                    .num("joins_at", seat.joins_at)
+                    .flag("voting", chain.seats.active_at(who, now));
+                if let Some(leaves) = seat.leaves_at {
+                    seat_json = seat_json.num("leaves_at", leaves);
+                }
+                if let Some(release) = chain.seats.release_at(who) {
+                    seat_json = seat_json.num("release_at", release);
+                }
+                out.raw("seat", &seat_json.finish())
+            }
+            None => out.raw("seat", "null"),
+        };
+        if let Some(u) = chain.utility().get(&who) {
+            let expected = u.votes + u.missed_votes;
+            let turns = u.proposals + u.missed_turns;
+            out = out
+                .num("votes", u.votes)
+                .num("missed_votes", u.missed_votes)
+                .num("uptime_permille", permille(u.votes, expected))
+                .num("proposals", u.proposals)
+                .num("missed_turns", u.missed_turns)
+                .num("proposal_permille", permille(u.proposals, turns))
+                .num("txs_served", u.txs_served)
+                .num("points", u.points)
+                .big("earned", u.earned)
+                .big("earned_fees", u.earned_fees);
+        }
+        if let Some(slot) = self.explorer.index.last_block_by(who) {
+            out = out.num("last_block", slot);
+        }
+        out.finish()
+    }
+
+    /// `GET /api/explorer/validators`: every seat, and every account that
+    /// has ever voted, most points first.
+    fn explorer_validators(&self, _request: &Request) -> Reply {
+        let chain = self.net.chain();
+        let now = chain.next_slot();
+        let mut who: Vec<Address> = chain.seats.iter().map(|(a, _)| a).collect();
+        for address in chain.utility().keys() {
+            if !who.contains(address) {
+                who.push(*address);
+            }
+        }
+        let points = |a: &Address| chain.utility().get(a).map_or(0, |u| u.points);
+        who.sort_by(|a, b| points(b).cmp(&points(a)).then(a.cmp(b)));
+        Ok(Obj::new()
+            .flag("ok", true)
+            .num("slot", now)
+            .num("epoch", epoch_of(now))
+            .num("voting", chain.seats.voting_at(now) as u64)
+            .raw(
+                "leader",
+                &chain
+                    .leader(now)
+                    .map_or("null".to_string(), |l| self.party(l)),
+            )
+            .raw(
+                "validators",
+                &array(who.iter().map(|a| self.validator_stats_json(*a))),
+            )
+            .finish())
+    }
+
+    /// `GET /api/explorer/validator?address=0x…`: one validator, its latest
+    /// blocks, missed turns and rewards.
+    fn explorer_validator(&self, request: &Request) -> Reply {
+        let who = self.account_address(need(request, "address")?)?;
+        let chain = self.net.chain();
+        if chain.seats.get(who).is_none() && !chain.utility().contains_key(&who) {
+            return Err("that account has never held a seat".to_string());
+        }
+        let index = &self.explorer.index;
+        let blocks = index.blocks_by(who, u64::MAX, 25);
+        let missed = index.skips(Some(who), u64::MAX, 25);
+        let rewards = index.rewards_of(who, u64::MAX, 25);
+        Ok(Obj::new()
+            .flag("ok", true)
+            .raw("validator", &self.validator_stats_json(who))
+            .raw(
+                "blocks",
+                &array(blocks.iter().map(|b| self.block_json(b, false))),
+            )
+            .raw("missed", &array(missed.iter().map(|s| self.skip_json(s))))
+            .raw(
+                "rewards",
+                &array(rewards.iter().map(|r| {
+                    Obj::new()
+                        .num("slot", r.slot)
+                        .num("points", r.points)
+                        .big("amount", r.amount)
+                        .big("fees", r.fees)
+                        .finish()
+                })),
+            )
+            .finish())
+    }
+
+    fn skip_json(&self, s: &SkipRec) -> String {
+        Obj::new()
+            .num("slot", s.slot)
+            .num("epoch", epoch_of(s.slot))
+            .raw(
+                "leader",
+                &s.leader.map_or("null".to_string(), |l| self.party(l)),
+            )
+            .str("reason", &s.reason)
+            .num("seen_ms", s.seen_ms)
+            .finish()
+    }
+
+    /// `GET /api/explorer/skips?before=SLOT&limit=N`: slots with no final block.
+    fn explorer_skips(&self, request: &Request) -> Reply {
+        let before = request.param("before").map_or(Ok(u64::MAX), |v| {
+            v.parse::<u64>().map_err(|_| bad("before"))
+        })?;
+        let want = limit(request);
+        let mut found = self.explorer.index.skips(None, before, want + 1);
+        let more = found.len() > want;
+        found.truncate(want);
+        Ok(Obj::new()
+            .flag("ok", true)
+            .flag("more", more)
+            .raw("skips", &array(found.iter().map(|s| self.skip_json(s))))
+            .finish())
+    }
+
+    /// `GET /api/explorer/epochs?before=EPOCH&limit=N`: epochs, newest first,
+    /// numbered as the chain numbers them (from 1; see `epoch_of`).
+    fn explorer_epochs(&self, request: &Request) -> Reply {
+        // The index counts epochs from 0.
+        let before = request.param("before").map_or(Ok(u64::MAX), |v| {
+            v.parse::<u64>()
+                .map(|b| b.saturating_sub(1))
+                .map_err(|_| bad("before"))
+        })?;
+        let want = limit(request);
+        let now = self.net.chain().next_slot();
+        let mut found = self
+            .explorer
+            .index
+            .epochs(SLOTS_PER_EPOCH, before, want + 1);
+        let more = found.len() > want;
+        found.truncate(want);
+        Ok(Obj::new()
+            .flag("ok", true)
+            .flag("more", more)
+            .num("current", epoch_of(now))
+            .num("slots_per_epoch", SLOTS_PER_EPOCH)
+            .raw(
+                "epochs",
+                &array(found.iter().map(|e| {
+                    let number = e.epoch + 1;
+                    Obj::new()
+                        .num("epoch", number)
+                        .num("first_slot", e.epoch * SLOTS_PER_EPOCH)
+                        .num("blocks", e.blocks)
+                        .num("skipped", e.skipped)
+                        .num("txs", e.txs)
+                        .big("fees", e.fees)
+                        .big("minted", e.minted)
+                        .num("first_ms", e.first_ms)
+                        .num("last_ms", e.last_ms)
+                        .flag("current", number == epoch_of(now))
+                        .finish()
+                })),
+            )
+            .finish())
+    }
+}
+
+/// `page=N` (from 0).
+fn page(request: &Request) -> Result<usize, String> {
+    request
+        .param("page")
+        .map_or(Ok(0), |p| p.parse::<usize>().map_err(|_| bad("page")))
+        .map(|p| p.min(100_000))
 }
 
 fn need<'a>(request: &'a Request, key: &str) -> Result<&'a str, String> {
@@ -909,6 +1349,14 @@ pub fn handle(node: &Node, request: &Request) -> Option<Reply> {
         "/api/explorer/address" => node.explorer_address(request),
         "/api/explorer/holders" => node.explorer_holders(request),
         "/api/explorer/search" => node.explorer_search(request),
+        "/api/explorer/tokens" => node.explorer_tokens(request),
+        "/api/explorer/token" => node.explorer_token(request),
+        "/api/explorer/token_holders" => node.explorer_token_holders(request),
+        "/api/explorer/token_transfers" => node.explorer_token_transfers(request),
+        "/api/explorer/validators" => node.explorer_validators(request),
+        "/api/explorer/validator" => node.explorer_validator(request),
+        "/api/explorer/skips" => node.explorer_skips(request),
+        "/api/explorer/epochs" => node.explorer_epochs(request),
         _ => return None,
     })
 }

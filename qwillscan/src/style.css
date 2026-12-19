@@ -247,3 +247,17 @@ tbody tr:hover td { background: color-mix(in srgb, var(--panel) 70%, transparent
 }
 .other-node[hidden] { display: none; }
 .other-node code { overflow-wrap: anywhere; }
+
+/* Tokens, validators, epochs */
+.token-form { display: grid; gap: 0.9rem; max-width: 30rem; }
+.field { display: grid; gap: 0.3rem; }
+.field > span { font-weight: 600; }
+.field input {
+  font: inherit; color: var(--text); background: var(--bg);
+  border: 1px solid var(--line); border-radius: var(--r); padding: 0.55rem 0.7rem;
+}
+.field input:focus-visible { border-color: var(--accent); }
+.token-form .btn { justify-self: start; }
+.pager { display: flex; gap: 0.5rem; }
+.warn { color: var(--bad); }
+.plain { margin: 0; padding-left: 1.2rem; display: grid; gap: 0.35rem; }

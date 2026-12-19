@@ -7,6 +7,7 @@ import * as wallet from "./wallet.js";
 import { go, searchForm, setNetwork, refreshFooter } from "./app.js";
 import { group, coins, money, COIN, short, ago, when, percent, plural, KINDS } from "./format.js";
 import { contractPanel, describeInput, logsTable, contractInfo } from "./contract.js";
+import { holdingsOf, transfersOf, tokenAmount } from "./chain.js";
 
 const SLOT_MS_FALLBACK = 4000;
 
@@ -15,6 +16,10 @@ const SLOT_MS_FALLBACK = 4000;
 /** An account as a link: its @handle, its name, or its address. */
 export function party(p, { full = false } = {}) {
   if (!p?.address) return h("span", { class: "muted" }, "—");
+  if (p.token && !p.handle && !p.name) {
+    // A token goes to its token page, named by its symbol.
+    return h("a", { class: "addr", href: `/token/${p.address}`, title: p.address }, full ? `${p.token} · ${p.address}` : p.token);
+  }
   const label = p.handle ? `@${p.handle}` : p.name || (full ? p.address : short(p.address));
   const mono = !p.handle && !p.name;
   return h("a", { class: mono ? "addr mono" : "addr", href: `/address/${p.address}`, title: p.address }, label);
@@ -23,7 +28,7 @@ export function party(p, { full = false } = {}) {
 export const txLink = (id, full = false) => h("a", { class: "mono", href: `/tx/${id}`, title: id }, full ? id : short(id, 10, 6));
 export const blockLink = (slot) => h("a", { class: "mono", href: `/block/${slot}` }, group(slot));
 
-function copyable(text) {
+export function copyable(text) {
   const button = h("button", { class: "copy", type: "button", "aria-label": "Copy" }, "Copy");
   button.addEventListener("click", async () => {
     try {
@@ -47,7 +52,7 @@ function kindBadge(kind) {
 }
 
 /** A definition list from [label, value] rows; rows with no value are left out. */
-function facts(rows) {
+export function facts(rows) {
   return h(
     "dl",
     { class: "facts" },
@@ -57,11 +62,11 @@ function facts(rows) {
   );
 }
 
-function section(title, ...kids) {
+export function section(title, ...kids) {
   return h("section", { class: "panel" }, title ? h("h2", {}, title) : null, ...kids);
 }
 
-function table(headers, rows, empty = "Nothing yet.") {
+export function table(headers, rows, empty = "Nothing yet.") {
   if (!rows.length) return h("p", { class: "empty" }, empty);
   return h(
     "div",
@@ -75,7 +80,7 @@ function table(headers, rows, empty = "Nothing yet.") {
   );
 }
 
-function head(title, ...extra) {
+export function head(title, ...extra) {
   return h("div", { class: "page-head" }, h("h1", {}, title), ...extra);
 }
 
@@ -119,7 +124,7 @@ function olderLink(path, before, label) {
 }
 
 /** Runs `tick` now and every slot until the page is left. */
-function every(ms, tick) {
+export function every(ms, tick) {
   let timer = null;
   let stopped = false;
   const loop = async () => {
@@ -215,6 +220,7 @@ export async function home() {
         ["Transactions", `${group(st.txs_total)} (${group(st.txs_failed)} failed)`],
         ["Accounts", group(st.accounts)],
         ["Contracts", group(st.contracts)],
+        ["Tokens", st.tokens !== undefined ? h("a", { href: "/tokens" }, group(st.tokens)) : null],
         ["Fees paid", money(st.fees_total)],
         ["Supply", money(s.chain.issued)],
       ]),
@@ -399,7 +405,7 @@ const KIND_WORDS = {
   account: "Account",
 };
 
-export async function address(who) {
+export async function address(who, q = new URLSearchParams()) {
   const a = await api.get(`/api/explorer/address?address=${encodeURIComponent(who)}`);
   const addr = a.account.address;
   const contractName = a.kind === "contract" ? (await contractInfo(addr))?.abi?.name : null;
@@ -422,6 +428,10 @@ export async function address(who) {
       ["Earned", `${money(u.earned)} · ${money(u.earned_fees)} in fees`],
     );
   }
+  if (a.token) {
+    rows.push(["Token", h("a", { href: `/token/${addr}` }, a.token.symbol ? `${a.token.name} (${a.token.symbol}) · ${tokenAmount(a.token.supply, a.token)} supply` : "Token page")]);
+  }
+  if (a.seat || a.utility) rows.push(["Validator page", h("a", { href: `/validator/${addr}` }, "Blocks, missed turns and rewards")]);
   const parts = [
     head(
       name || "Account",
@@ -430,12 +440,30 @@ export async function address(who) {
     section(null, facts(rows)),
   ];
   if (a.kind === "contract") parts.push(await contractPanel(addr));
-  parts.push(
-    section(
-      a.tx_count > a.txs.length ? `Latest ${a.txs.length} of ${group(a.tx_count)} transactions` : "Transactions",
-      table(TX_HEADERS(), a.txs.map(txRow), "This account has no transactions yet."),
-    ),
-  );
+  const holdings = holdingsOf(a.tokens);
+  if (holdings) parts.push(holdings);
+  // Transactions and token transfers, one tab at a time (as on Etherscan).
+  const tokensTab = q.get("tab") === "tokens" && a.token_transfer_count > 0;
+  const tabs = a.token_transfer_count
+    ? h(
+        "p",
+        { class: "tabs", role: "tablist" },
+        h("a", { href: `/address/${addr}`, role: "tab", "aria-selected": String(!tokensTab) }, `Transactions (${group(a.tx_count)})`),
+        h("a", { href: `/address/${addr}?tab=tokens`, role: "tab", "aria-selected": String(tokensTab) }, `Token transfers (${group(a.token_transfer_count)})`),
+      )
+    : null;
+  if (tokensTab) {
+    parts.push(section(null, tabs, await transfersOf(addr, a.token_transfer_count)));
+  } else {
+    parts.push(
+      section(
+        tabs ? null : "Transactions",
+        tabs,
+        a.tx_count > a.txs.length ? h("p", { class: "muted" }, `The latest ${a.txs.length} of ${group(a.tx_count)}.`) : null,
+        table(TX_HEADERS(), a.txs.map(txRow), "This account has no transactions yet."),
+      ),
+    );
+  }
   return { title: name || short(addr), el: h("div", {}, parts) };
 }
 
@@ -523,12 +551,12 @@ export async function search(q) {
         { class: "missing" },
         head("Nothing matches"),
         h("p", {}, error.message),
-        h("p", { class: "muted" }, "Search takes an address (0x and 40 hex digits), an @name, a transaction id, a block hash or a slot number."),
+        h("p", { class: "muted" }, "Search takes an address (0x and 40 hex digits), an @name, a token symbol, a transaction id, a block hash or a slot number."),
         searchForm(true),
       ),
     };
   }
-  const path = { block: `/block/${found.id}`, tx: `/tx/${found.id}`, address: `/address/${found.id}` }[found.kind];
+  const path = { block: `/block/${found.id}`, tx: `/tx/${found.id}`, address: `/address/${found.id}`, token: `/token/${found.id}` }[found.kind];
   go(path || "/", { replace: true });
   return h("div");
 }
