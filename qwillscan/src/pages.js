@@ -8,6 +8,7 @@ import { go, searchForm, setNetwork, refreshFooter } from "./app.js";
 import { group, coins, money, COIN, short, ago, when, percent, plural, KINDS } from "./format.js";
 import { contractPanel, describeInput, logsTable, contractInfo } from "./contract.js";
 import { holdingsOf, transfersOf, tokenAmount } from "./chain.js";
+import { nftsOf, transfersOf as nftTransfersOf } from "./nfts.js";
 import { eventsList, callsTree, internalOf } from "./traces.js";
 import { sourcePanel, sourceBadge } from "./sources.js";
 
@@ -18,6 +19,10 @@ const SLOT_MS_FALLBACK = 4000;
 /** An account as a link: its @handle, its name, or its address. */
 export function party(p, { full = false } = {}) {
   if (!p?.address) return h("span", { class: "muted" }, "—");
+  if (p.collection && !p.token && !p.handle && !p.name) {
+    // A collection goes to its collection page, named by its symbol.
+    return h("a", { class: "addr", href: `/collection/${p.address}`, title: p.address }, full ? `${p.collection} · ${p.address}` : p.collection);
+  }
   if (p.token && !p.handle && !p.name) {
     // A token goes to its token page, named by its symbol.
     return h("a", { class: "addr", href: `/token/${p.address}`, title: p.address }, full ? `${p.token} · ${p.address}` : p.token);
@@ -390,7 +395,7 @@ export async function tx(id) {
     ["Code size", t.bytes ? `${group(t.bytes)} bytes` : null],
     ["Gas used", t.gas !== undefined ? group(t.gas) : null],
     ["Fee", t.fee !== undefined ? money(t.fee) : null],
-    ["Burned", t.burned && t.burned !== "0" ? money(t.burned) : null],
+    ["Burned", t.fee_burned && t.fee_burned !== "0" ? money(t.fee_burned) : null],
     ["Tip to proposer", t.tip && t.tip !== "0" ? money(t.tip) : null],
     ["First slot", t.first_slot !== undefined ? group(t.first_slot) : null],
     ["Leaves at", t.leaves_at !== undefined ? group(t.leaves_at) : null],
@@ -398,7 +403,7 @@ export async function tx(id) {
     ["Voted twice in", t.offense_slot !== undefined ? `slot ${group(t.offense_slot)}` : null],
     ["Taken from the bond", t.taken !== undefined ? money(t.taken) : null],
     ["To the proposer", t.paid !== undefined ? money(t.paid) : null],
-    ["Burned", t.burned !== undefined ? money(t.burned) : null],
+    ["Burned", t.taken !== undefined && t.burned !== undefined ? money(t.burned) : null],
     [
       "Also lost everything",
       t.correlated?.length
@@ -454,6 +459,10 @@ export async function address(who, q = new URLSearchParams()) {
   if (a.token) {
     rows.push(["Token", h("a", { href: `/token/${addr}` }, a.token.symbol ? `${a.token.name} (${a.token.symbol}) · ${tokenAmount(a.token.supply, a.token)} supply` : "Token page")]);
   }
+  if (a.collection) {
+    const c = a.collection;
+    rows.push(["NFT collection", h("a", { href: `/collection/${addr}` }, c.name ? `${c.name} (${c.symbol}) · ${group(c.items)} tokens` : "Collection page")]);
+  }
   if (a.seat || a.utility) rows.push(["Validator page", h("a", { href: `/validator/${addr}` }, "Blocks, missed turns and rewards")]);
   const parts = [
     head(
@@ -469,11 +478,14 @@ export async function address(who, q = new URLSearchParams()) {
   }
   const holdings = holdingsOf(a.tokens);
   if (holdings) parts.push(holdings);
+  const nftHoldings = nftsOf(a.nfts);
+  if (nftHoldings) parts.push(nftHoldings);
   // Transactions, token transfers and internal calls, one tab at a time (as on Etherscan).
   const tab = q.get("tab");
   const tabList = [
     ["", `Transactions (${group(a.tx_count)})`, true],
     ["tokens", `Token transfers (${group(a.token_transfer_count || 0)})`, a.token_transfer_count > 0],
+    ["nfts", "NFT transfers", Boolean(a.nfts?.length || a.collection)],
     ["internal", `Internal calls (${group(a.internal_count || 0)})`, a.internal_count > 0],
   ].filter(([, , shown]) => shown);
   const current = tabList.some(([key]) => key === tab) ? tab : "";
@@ -489,6 +501,8 @@ export async function address(who, q = new URLSearchParams()) {
       : null;
   if (current === "tokens") {
     parts.push(section(null, tabs, await transfersOf(addr, a.token_transfer_count)));
+  } else if (current === "nfts") {
+    parts.push(section(null, tabs, await nftTransfersOf(addr)));
   } else if (current === "internal") {
     parts.push(section(null, tabs, await internalOf(addr, a.internal_count)));
   } else {
@@ -592,12 +606,12 @@ export async function search(q) {
         { class: "missing" },
         head("Nothing matches"),
         h("p", {}, error.message),
-        h("p", { class: "muted" }, "Search takes an address (0x and 40 hex digits), an @name, a token symbol, a transaction id, a block hash or a slot number."),
+        h("p", { class: "muted" }, "Search takes an address (0x and 40 hex digits), an @name, a token symbol, a collection name, a transaction id, a block hash or a slot number."),
         searchForm(true),
       ),
     };
   }
-  const path = { block: `/block/${found.id}`, tx: `/tx/${found.id}`, address: `/address/${found.id}`, token: `/token/${found.id}` }[found.kind];
+  const path = { block: `/block/${found.id}`, tx: `/tx/${found.id}`, address: `/address/${found.id}`, token: `/token/${found.id}`, collection: `/collection/${found.id}` }[found.kind];
   go(path || "/", { replace: true });
   return h("div");
 }

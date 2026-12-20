@@ -116,6 +116,12 @@ pub enum Error {
     NotPayable,
     /// The transaction already kept `MAX_EVENTS_PER_TX` events.
     TooManyEvents,
+
+    // ── Collections (`nft.rs`, `editions.rs`) ───────────────────────────
+    /// No token with that number exists (never minted, or burned).
+    NoSuchToken,
+    /// The caller neither owns the token nor was approved to move it.
+    NotApproved,
 }
 
 impl Error {
@@ -154,6 +160,8 @@ impl Error {
             Self::Unsupported => 30,
             Self::NotPayable => 31,
             Self::TooManyEvents => 32,
+            Self::NoSuchToken => 33,
+            Self::NotApproved => 34,
         }
     }
 
@@ -192,6 +200,8 @@ impl Error {
             30 => "unsupported",
             31 => "not payable",
             32 => "too many events",
+            33 => "no such token",
+            34 => "not the owner or approved",
             _ => "unknown error",
         }
     }

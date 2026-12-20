@@ -44,6 +44,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 // ── Settings ────────────────────────────────────────────────────────────
 /// Slots the speed and fill stats look back over.
+#[path = "explorer_nfts.rs"]
+mod nfts;
+
 const WINDOW: usize = 60;
 /// Page sizes for the lists.
 const PAGE_DEFAULT: usize = 20;
@@ -191,9 +194,48 @@ impl Explorer {
         });
         match &report.result {
             SlotResult::Finalized(done) => {
-                for token in self.record_block(report, done, seen_ms) {
+                let first_seq = self.next_seq;
+                let mut fresh = self.record_block(report, done, seen_ms);
+                // Collections made with the chain's NFT code are listed from
+                // the start, before they mint anything.
+                for (i, tx) in done.txs.iter().enumerate() {
+                    if !matches!(
+                        tx.outcome,
+                        TxOutcome::Ok { .. } | TxOutcome::Deployed { .. }
+                    ) {
+                        continue;
+                    }
+                    for frame in tx
+                        .calls
+                        .iter()
+                        .filter(|f| f.kind == qwill_contracts::FrameKind::Create)
+                    {
+                        let code = chain.contracts.code_of(frame.to);
+                        let kind = if code == Some(qwill_chain::nft_code_hash()) {
+                            super::index::KIND_NFT
+                        } else if code == Some(qwill_chain::editions_code_hash()) {
+                            super::index::KIND_EDITIONS
+                        } else {
+                            continue;
+                        };
+                        if self.index.add_collection(
+                            frame.to,
+                            kind,
+                            first_seq + i as u64,
+                            tx.sender,
+                        ) {
+                            fresh.push(frame.to);
+                        }
+                    }
+                }
+                // New tokens and new NFT collections; each table takes its own.
+                for contract in fresh {
                     self.index
-                        .set_token_metadata(token, read_token_metadata(chain, token));
+                        .set_token_metadata(contract, read_token_metadata(chain, contract));
+                    self.index.set_collection_metadata(
+                        contract,
+                        nfts::read_collection_names(chain, contract),
+                    );
                 }
             }
             SlotResult::Skipped { leader, reason } => {
@@ -475,12 +517,21 @@ impl Node {
         } else {
             named
         };
-        // A token says its symbol.
+        // A token says its symbol, and so does an NFT collection.
         let named = if address == qwill_chain::tokens_address() {
             named.str("name", "tokens")
+        } else if address == qwill_chain::collections_address() {
+            named.str("name", "collections")
+        } else if let Some(symbol) = self.explorer.index.token(address).and_then(|t| t.symbol) {
+            named.str("token", &symbol)
         } else {
-            match self.explorer.index.token(address).and_then(|t| t.symbol) {
-                Some(symbol) => named.str("token", &symbol),
+            match self
+                .explorer
+                .index
+                .collection(address)
+                .and_then(|c| c.symbol)
+            {
+                Some(symbol) => named.str("collection", &symbol),
                 None => named,
             }
         };
@@ -503,7 +554,7 @@ impl Node {
             .str("kind", kind_name(&report.kind))
             .str("status", status(&report.outcome))
             .big("fee", report.fee)
-            .big("burned", report.burned)
+            .big("fee_burned", report.burned)
             .big("tip", report.tip);
         out = match report.sender {
             Some(sender) => out.raw("from", &self.party(sender)),
@@ -743,6 +794,58 @@ impl Node {
                             "MediaAdded",
                             out.raw("owner", &self.party(*owner)).num("size", *size),
                         ),
+                        E::NftTransfer { from, to, id } => (
+                            "NftTransfer",
+                            self.nft_event_fields(
+                                *by,
+                                out.raw("from", &self.party(*from))
+                                    .raw("to", &self.party(*to))
+                                    .num("id", *id),
+                            ),
+                        ),
+                        E::NftApproval {
+                            owner,
+                            approved,
+                            id,
+                        } => (
+                            "NftApproval",
+                            self.nft_event_fields(
+                                *by,
+                                out.raw("owner", &self.party(*owner))
+                                    .raw("approved", &self.party(*approved))
+                                    .num("id", *id),
+                            ),
+                        ),
+                        E::ApprovalForAll {
+                            owner,
+                            operator,
+                            approved,
+                        } => (
+                            "ApprovalForAll",
+                            out.raw("owner", &self.party(*owner))
+                                .raw("operator", &self.party(*operator))
+                                .flag("approved", *approved),
+                        ),
+                        E::EditionTransfer {
+                            operator,
+                            from,
+                            to,
+                            id,
+                            amount,
+                        } => (
+                            "EditionTransfer",
+                            self.nft_event_fields(
+                                *by,
+                                out.raw("operator", &self.party(*operator))
+                                    .raw("from", &self.party(*from))
+                                    .raw("to", &self.party(*to))
+                                    .num("id", *id)
+                                    .big("amount", *amount),
+                            ),
+                        ),
+                        E::UriSet { id } => {
+                            ("UriSet", self.nft_event_fields(*by, out.num("id", *id)))
+                        }
                         E::Log { topics, data } => (
                             "Log",
                             out.raw(
@@ -1135,6 +1238,11 @@ impl Node {
         if let Some(token) = explorer.index.token(address) {
             out = out.raw("token", &self.token_json(&token));
         }
+        // NFTs it holds, and the collection's own numbers when it is one.
+        out = out.raw("nfts", &self.nft_holdings_json(address));
+        if let Some(collection) = explorer.index.collection(address) {
+            out = out.raw("collection", &self.collection_json(&collection));
+        }
         Ok(out.finish())
     }
 
@@ -1224,6 +1332,12 @@ impl Node {
         {
             if let Some(token) = explorer.index.tokens_by_symbol(q).first() {
                 return found("token", token.address.to_string());
+            }
+        }
+        // Then an NFT collection by name or symbol.
+        if !q.is_empty() && q.len() <= qwill_contracts::MAX_TOKEN_NAME_LEN {
+            if let Some(c) = explorer.index.collections_named(q).first() {
+                return found("collection", c.address.to_string());
             }
         }
         match self.account_address(q) {
@@ -2206,6 +2320,10 @@ pub fn handle(node: &Node, request: &Request) -> Option<Reply> {
         "/api/proof" => node.state_proof(request),
         "/api/explorer/fees" => node.explorer_fees(request),
         "/api/explorer/pending" => node.explorer_pending(request),
+        "/api/explorer/nfts" => node.explorer_nfts(request),
+        "/api/explorer/collection" => node.explorer_collection(request),
+        "/api/explorer/nft" => node.explorer_nft(request),
+        "/api/explorer/nft_transfers" => node.explorer_nft_transfers(request),
         _ => return None,
     })
 }

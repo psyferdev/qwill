@@ -173,8 +173,8 @@ fn the_demo_traffic_moves_coins() {
         .count();
     assert!(ok > 5, "demo transfers should succeed; saw {ok}");
     // A fresh devnet has only the chain's built-in contracts (Spaces, Streams,
-    // Media, Sources and Tokens); everything else arrives in Deploy transactions or
-    // is made by a contract.
+    // Media, Sources, Tokens and Collections); everything else arrives in Deploy
+    // transactions or is made by a contract.
     let contracts: Vec<_> = net
         .chain()
         .contracts
@@ -182,7 +182,8 @@ fn the_demo_traffic_moves_coins() {
         .into_iter()
         .map(|s| s.0)
         .collect();
-    assert_eq!(contracts.len(), 5);
+    assert_eq!(contracts.len(), 6);
+    assert!(contracts.contains(&qwill_chain::collections_address()));
     assert!(contracts.contains(&qwill_chain::sources_address()));
     assert!(contracts.contains(&qwill_chain::tokens_address()));
     assert!(contracts.contains(&qwill_chain::spaces_address()));

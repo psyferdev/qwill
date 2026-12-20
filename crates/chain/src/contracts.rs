@@ -48,9 +48,10 @@ use crate::hash::Hash;
 use crate::ledger::{Coin, Ledger};
 use crate::network::ChainId;
 use qwill_contracts::{
-    create, execute, media_method, sources_method, space_method, stream_method, tokens_method,
-    Address, Amount, Asset, Backend, Call, Changes, CodeHash, Context, Create, Event, HashKind,
-    Journal, ManagedToken, Media, Outcome, Sources, Spaces, State, Streams, Tokens,
+    collections_method, create, execute, media_method, sources_method, space_method, stream_method,
+    tokens_method, Address, Amount, Asset, Backend, Call, Changes, CodeHash, Collections, Context,
+    Create, Editions, Event, HashKind, Journal, ManagedToken, Media, Nft, Outcome, Sources, Spaces,
+    State, Streams, Tokens,
 };
 use qwill_vm::{Program, Vm};
 use sha2::{Digest as _, Sha256};
@@ -118,6 +119,29 @@ pub fn sources_address() -> Address {
     contract_address(BUILT_IN_DEPLOYER, 0, &native_code_hash(SOURCES_NAME))
 }
 
+/// The name of the NFT factory (`qwill_contracts::Collections`).
+const COLLECTIONS_NAME: &str = "qwill/collections";
+/// The code one-of-a-kind collections run (`qwill_contracts::Nft`).
+pub const NFT_CODE_NAME: &str = "qwill/nft";
+/// The code edition collections run (`qwill_contracts::Editions`).
+pub const EDITIONS_CODE_NAME: &str = "qwill/editions";
+
+/// Where the NFT factory lives, on every chain.
+pub fn collections_address() -> Address {
+    contract_address(BUILT_IN_DEPLOYER, 0, &native_code_hash(COLLECTIONS_NAME))
+}
+
+/// The code hash of `Nft` collections (made by `Collections` or deployed
+/// with `Deploy` naming this code).
+pub fn nft_code_hash() -> Hash {
+    native_code_hash(NFT_CODE_NAME)
+}
+
+/// The code hash of `Editions` collections.
+pub fn editions_code_hash() -> Hash {
+    native_code_hash(EDITIONS_CODE_NAME)
+}
+
 /// The code hash of tokens made by `Tokens`.
 pub fn token_code_hash() -> Hash {
     native_code_hash(TOKEN_CODE_NAME)
@@ -131,6 +155,11 @@ const STREAMS_ABI: &str = r#"{"qwill_abi":1,"name":"Streams","methods":[{"id":1,
 const TOKENS_ABI: &str = r#"{"qwill_abi":1,"name":"Tokens","methods":[{"id":1,"name":"create","kind":"call","payable":false,"args":[{"name":"name","type":"string"},{"name":"symbol","type":"string"},{"name":"decimals","type":"u8"},{"name":"supply","type":"units"}],"returns":["address"]},{"id":8,"name":"count","kind":"view","payable":false,"args":[],"returns":["u64"]},{"id":9,"name":"at","kind":"view","payable":false,"args":[{"name":"index","type":"u64"}],"returns":["address","address","u64"]}],"events":[]}"#;
 /// What a token made by `Tokens` answers to (`ManagedToken`).
 pub const TOKEN_ABI: &str = r#"{"qwill_abi":1,"name":"ManagedToken","methods":[{"id":0,"name":"deploy","kind":"setup","payable":false,"args":[{"name":"admin","type":"address"},{"name":"initial_supply","type":"units"}],"returns":[]},{"id":15,"name":"deploy_with_metadata","kind":"setup","payable":false,"args":[{"name":"admin","type":"address"},{"name":"initial_supply","type":"units"},{"name":"name","type":"string"},{"name":"symbol","type":"string"},{"name":"decimals","type":"u8"}],"returns":[]},{"id":1,"name":"transfer","kind":"call","payable":false,"args":[{"name":"to","type":"address"},{"name":"amount","type":"units"}],"returns":[]},{"id":2,"name":"transfer_from","kind":"call","payable":false,"args":[{"name":"from","type":"address"},{"name":"to","type":"address"},{"name":"amount","type":"units"}],"returns":[]},{"id":3,"name":"approve","kind":"call","payable":false,"args":[{"name":"spender","type":"address"},{"name":"amount","type":"units"}],"returns":[]},{"id":4,"name":"burn","kind":"call","payable":false,"args":[{"name":"amount","type":"units"}],"returns":[]},{"id":5,"name":"mint","kind":"call","payable":false,"args":[{"name":"to","type":"address"},{"name":"amount","type":"units"}],"returns":[]},{"id":6,"name":"pause","kind":"call","payable":false,"args":[],"returns":[]},{"id":7,"name":"unpause","kind":"call","payable":false,"args":[],"returns":[]},{"id":8,"name":"total_supply","kind":"view","payable":false,"args":[],"returns":["units"]},{"id":9,"name":"balance_of","kind":"view","payable":false,"args":[{"name":"account","type":"address"}],"returns":["units"]},{"id":10,"name":"allowance","kind":"view","payable":false,"args":[{"name":"owner","type":"address"},{"name":"spender","type":"address"}],"returns":["units"]},{"id":11,"name":"paused","kind":"view","payable":false,"args":[],"returns":["bool"]},{"id":12,"name":"name","kind":"view","payable":false,"args":[],"returns":["string"]},{"id":13,"name":"symbol","kind":"view","payable":false,"args":[],"returns":["string"]},{"id":14,"name":"decimals","kind":"view","payable":false,"args":[],"returns":["u8"]}],"events":[]}"#;
+/// What an `Nft` collection answers to.
+pub const NFT_ABI: &str = r#"{"qwill_abi":1,"name":"Nft","methods":[{"id":0,"name":"deploy","kind":"setup","payable":false,"args":[{"name":"admin","type":"address"},{"name":"name","type":"string"},{"name":"symbol","type":"string"}],"returns":[]},{"id":1,"name":"transfer","kind":"call","payable":false,"args":[{"name":"to","type":"address"},{"name":"id","type":"u64"}],"returns":[]},{"id":2,"name":"transfer_from","kind":"call","payable":false,"args":[{"name":"from","type":"address"},{"name":"to","type":"address"},{"name":"id","type":"u64"}],"returns":[]},{"id":3,"name":"approve","kind":"call","payable":false,"args":[{"name":"approved","type":"address"},{"name":"id","type":"u64"}],"returns":[]},{"id":4,"name":"burn","kind":"call","payable":false,"args":[{"name":"id","type":"u64"}],"returns":[]},{"id":5,"name":"mint","kind":"call","payable":false,"args":[{"name":"to","type":"address"},{"name":"uri","type":"string"}],"returns":["u64"]},{"id":6,"name":"set_approval_for_all","kind":"call","payable":false,"args":[{"name":"operator","type":"address"},{"name":"approved","type":"bool"}],"returns":[]},{"id":7,"name":"set_minter","kind":"call","payable":false,"args":[{"name":"account","type":"address"},{"name":"allowed","type":"bool"}],"returns":[]},{"id":8,"name":"total_supply","kind":"view","payable":false,"args":[],"returns":["units"]},{"id":9,"name":"balance_of","kind":"view","payable":false,"args":[{"name":"account","type":"address"}],"returns":["units"]},{"id":10,"name":"owner_of","kind":"view","payable":false,"args":[{"name":"id","type":"u64"}],"returns":["address"]},{"id":11,"name":"get_approved","kind":"view","payable":false,"args":[{"name":"id","type":"u64"}],"returns":["address"]},{"id":12,"name":"name","kind":"view","payable":false,"args":[],"returns":["string"]},{"id":13,"name":"symbol","kind":"view","payable":false,"args":[],"returns":["string"]},{"id":14,"name":"is_approved_for_all","kind":"view","payable":false,"args":[{"name":"owner","type":"address"},{"name":"operator","type":"address"}],"returns":["bool"]},{"id":15,"name":"token_uri","kind":"view","payable":false,"args":[{"name":"id","type":"u64"}],"returns":["string"]},{"id":16,"name":"minted","kind":"view","payable":false,"args":[],"returns":["u64"]}],"events":[]}"#;
+/// What an `Editions` collection answers to.
+pub const EDITIONS_ABI: &str = r#"{"qwill_abi":1,"name":"Editions","methods":[{"id":0,"name":"deploy","kind":"setup","payable":false,"args":[{"name":"admin","type":"address"},{"name":"name","type":"string"},{"name":"symbol","type":"string"}],"returns":[]},{"id":1,"name":"transfer_from","kind":"call","payable":false,"args":[{"name":"from","type":"address"},{"name":"to","type":"address"},{"name":"id","type":"u64"},{"name":"amount","type":"units"}],"returns":[]},{"id":3,"name":"create","kind":"call","payable":false,"args":[{"name":"uri","type":"string"}],"returns":["u64"]},{"id":4,"name":"burn","kind":"call","payable":false,"args":[{"name":"from","type":"address"},{"name":"id","type":"u64"},{"name":"amount","type":"units"}],"returns":[]},{"id":5,"name":"mint","kind":"call","payable":false,"args":[{"name":"to","type":"address"},{"name":"id","type":"u64"},{"name":"amount","type":"units"}],"returns":[]},{"id":6,"name":"set_approval_for_all","kind":"call","payable":false,"args":[{"name":"operator","type":"address"},{"name":"approved","type":"bool"}],"returns":[]},{"id":7,"name":"set_minter","kind":"call","payable":false,"args":[{"name":"account","type":"address"},{"name":"allowed","type":"bool"}],"returns":[]},{"id":8,"name":"total_supply","kind":"view","payable":false,"args":[{"name":"id","type":"u64"}],"returns":["units"]},{"id":9,"name":"balance_of","kind":"view","payable":false,"args":[{"name":"account","type":"address"},{"name":"id","type":"u64"}],"returns":["units"]},{"id":11,"name":"editions","kind":"view","payable":false,"args":[],"returns":["u64"]},{"id":12,"name":"name","kind":"view","payable":false,"args":[],"returns":["string"]},{"id":13,"name":"symbol","kind":"view","payable":false,"args":[],"returns":["string"]},{"id":14,"name":"is_approved_for_all","kind":"view","payable":false,"args":[{"name":"owner","type":"address"},{"name":"operator","type":"address"}],"returns":["bool"]},{"id":15,"name":"uri","kind":"view","payable":false,"args":[{"name":"id","type":"u64"}],"returns":["string"]}],"events":[]}"#;
+const COLLECTIONS_ABI: &str = r#"{"qwill_abi":1,"name":"Collections","methods":[{"id":1,"name":"create_nft","kind":"call","payable":false,"args":[{"name":"name","type":"string"},{"name":"symbol","type":"string"}],"returns":["address"]},{"id":2,"name":"create_editions","kind":"call","payable":false,"args":[{"name":"name","type":"string"},{"name":"symbol","type":"string"}],"returns":["address"]},{"id":8,"name":"count","kind":"view","payable":false,"args":[],"returns":["u64"]},{"id":9,"name":"at","kind":"view","payable":false,"args":[{"name":"index","type":"u64"}],"returns":["address","address","u64","u8"]}],"events":[]}"#;
 const SOURCES_ABI: &str = r#"{"qwill_abi":1,"name":"Sources","methods":[{"id":1,"name":"publish","kind":"call","payable":false,"args":[{"name":"contract","type":"address"},{"name":"bundle","type":"bytes"}],"returns":["u64"]},{"id":2,"name":"attest","kind":"call","payable":false,"args":[{"name":"id","type":"u64"},{"name":"built_hash","type":"bytes"}],"returns":["bool"]},{"id":8,"name":"count_for","kind":"view","payable":false,"args":[{"name":"contract","type":"address"}],"returns":["u64"]}],"events":[]}"#;
 const MEDIA_ABI: &str = r#"{"qwill_abi":1,"name":"Media","methods":[{"id":1,"name":"add","kind":"call","payable":false,"args":[{"name":"cid","type":"bytes"},{"name":"size","type":"u64"},{"name":"type","type":"string"}],"returns":[]}],"events":[]}"#;
 
@@ -310,6 +339,26 @@ impl Registry {
             BUILT_IN_GAS,
         )?;
         registry.set_native_abi(native_code_hash(TOKENS_NAME), TOKENS_ABI);
+        // NFT collections: the two codes, then their factory.
+        registry.add_code(nft_code_hash(), Code::Native(Nft::dispatch));
+        registry.set_native_abi(nft_code_hash(), NFT_ABI);
+        registry.add_code(editions_code_hash(), Code::Native(Editions::dispatch));
+        registry.set_native_abi(editions_code_hash(), EDITIONS_ABI);
+        let init = qwill_contracts::Writer::new()
+            .byte(collections_method::DEPLOY)
+            .bytes(&nft_code_hash())
+            .bytes(&editions_code_hash())
+            .finish();
+        registry.deploy_native(
+            BUILT_IN_DEPLOYER,
+            0,
+            COLLECTIONS_NAME,
+            Collections::dispatch,
+            &init,
+            0,
+            BUILT_IN_GAS,
+        )?;
+        registry.set_native_abi(native_code_hash(COLLECTIONS_NAME), COLLECTIONS_ABI);
         registry.set_native_abi(native_code_hash(SPACES_NAME), SPACES_ABI);
         registry.set_native_abi(native_code_hash(STREAMS_NAME), STREAMS_ABI);
         registry.set_native_abi(native_code_hash(MEDIA_NAME), MEDIA_ABI);

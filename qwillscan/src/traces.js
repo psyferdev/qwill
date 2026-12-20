@@ -13,6 +13,13 @@ function who(p, zeroWord = "nobody") {
   return /^0x0{40}$/.test(p?.address || "") ? h("span", { class: "kind" }, zeroWord) : party(p);
 }
 
+/** An NFT event's token, as a link to its page. */
+function nftLink(e) {
+  const address = e.collection?.address || e.contract?.address;
+  const name = e.collection?.name ? `${e.collection.name} ` : "";
+  return h("a", { href: `/nft/${address}/${e.id}` }, `${name}#${group(e.id)}`);
+}
+
 /** One typed event's fields, as label → value rows. */
 function fields(e) {
   switch (e.name) {
@@ -36,6 +43,16 @@ function fields(e) {
       return [["Post", group(e.post)], ["Author", party(e.author)], ["Reply to", e.reply_to ? group(e.reply_to) : null]];
     case "MediaAdded":
       return [["Owner", party(e.owner)], ["Size", `${group(e.size)} bytes`]];
+    case "NftTransfer":
+      return [["Token", nftLink(e)], ["From", who(e.from, "minted")], ["To", who(e.to, "burned")]];
+    case "EditionTransfer":
+      return [["Edition", nftLink(e)], ["From", who(e.from, "minted")], ["To", who(e.to, "burned")], ["Copies", group(e.amount)], ["By", party(e.operator)]];
+    case "NftApproval":
+      return [["Token", nftLink(e)], ["Owner", party(e.owner)], ["May move it", who(e.approved, "nobody (cleared)")]];
+    case "ApprovalForAll":
+      return [["Owner", party(e.owner)], ["Operator", party(e.operator)], ["Allowed", e.approved ? "yes" : "no"]];
+    case "UriSet":
+      return [["Token", nftLink(e)]];
     default:
       return [];
   }

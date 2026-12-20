@@ -306,3 +306,23 @@ tbody tr:hover td { background: color-mix(in srgb, var(--panel) 70%, transparent
 .source-file { font: 0.82rem var(--mono); color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: var(--r); padding: 0.25rem 0.5rem; cursor: pointer; }
 .source-file[aria-selected="true"] { color: var(--text); background: var(--panel); border-color: var(--line); }
 .source-text { margin: 0; padding: 1rem; max-height: 36rem; overflow: auto; font: 0.82rem/1.55 var(--mono); background: var(--bg); white-space: pre; tab-size: 4; }
+
+/* NFTs: tokens as tiles. A token's swatch comes from its collection and
+   number, so the grid is told apart at a glance without loading anyone's
+   images; the number is the loud thing. */
+.nft-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: 0.75rem; }
+.nft-tile {
+  display: grid; grid-template-rows: 1fr auto; aspect-ratio: 1; text-decoration: none; color: var(--text);
+  border: 1px solid var(--line); border-radius: var(--r); overflow: hidden;
+  background: linear-gradient(160deg, hsl(var(--hue) 45% 26%), hsl(calc(var(--hue) + 40) 35% 14%));
+}
+.nft-tile:hover { border-color: var(--accent); }
+.nft-number { align-self: center; justify-self: center; font: 700 1.9rem/1 var(--display); letter-spacing: -0.02em; }
+.nft-meta { display: flex; justify-content: space-between; gap: 0.4rem; padding: 0.4rem 0.6rem; background: color-mix(in srgb, var(--bg) 78%, transparent); font-size: 0.82rem; }
+.nft-meta > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nft-media img { display: block; max-width: min(100%, 24rem); border-radius: var(--r); border: 1px solid var(--line); margin: 0.6rem 0; }
+fieldset.field { border: 0; padding: 0; margin: 0; }
+fieldset.field legend { font-weight: 600; padding: 0; margin-bottom: 0.3rem; }
+.choice { display: flex; gap: 0.6rem; align-items: flex-start; padding: 0.5rem 0; }
+.choice > span { display: grid; }
+@media (prefers-reduced-motion: no-preference) { .nft-tile { transition: border-color 0.15s; } }

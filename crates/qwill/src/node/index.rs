@@ -31,6 +31,10 @@ use qwill_contracts::{Address, Asset, Event, Frame, FrameKind, ADDRESS_LEN};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
+#[path = "index_nfts.rs"]
+mod nfts;
+pub use nfts::{CollectionRec, ItemRec, NftTransferRec, KIND_EDITIONS, KIND_NFT};
+
 /// The index file inside `--data`.
 pub const FILE: &str = "explorer.db";
 
@@ -155,7 +159,10 @@ CREATE INDEX logs_by_topic ON logs (topic0, seq);
 /// Names this version's schema, so a saved index from another one is not
 /// taken for this one's.
 fn schema_id() -> Hash {
-    qwill_chain::shake::<32>("qwill/explorer/schema/v1", &[SCHEMA.as_bytes()])
+    qwill_chain::shake::<32>(
+        "qwill/explorer/schema/v1",
+        &[SCHEMA.as_bytes(), nfts::SCHEMA.as_bytes()],
+    )
 }
 
 // ── What a lookup gives back ────────────────────────────────────────────
@@ -322,6 +329,7 @@ impl Index {
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF; PRAGMA temp_store = MEMORY;",
         )
         .and_then(|()| db.execute_batch(SCHEMA))
+        .and_then(|()| db.execute_batch(nfts::SCHEMA))
         .and_then(|()| {
             db.execute(
                 "INSERT INTO meta (key, value) VALUES ('schema', ?1)",
@@ -442,7 +450,8 @@ impl Index {
     // ── Writing ─────────────────────────────────────────────────────────
     /// Adds a final block and its transactions, numbered from `first_seq`.
     /// `involved` names the accounts each transaction is about. Returns the
-    /// tokens seen for the first time (for `set_token_metadata`).
+    /// tokens and NFT collections seen for the first time (for
+    /// `set_token_metadata` and `set_collection_metadata`).
     pub fn add_block(
         &mut self,
         slot: u64,
@@ -665,6 +674,13 @@ impl Index {
                             if self.token_transfer(
                                 seq, i, *emitter, *from, *to, *amount, tx.sender,
                             )? =>
+                        {
+                            new_tokens.push(*emitter);
+                        }
+                        Event::NftTransfer { .. }
+                        | Event::EditionTransfer { .. }
+                        | Event::UriSet { .. }
+                            if self.nft_event(seq, i, *emitter, event, tx.sender)? =>
                         {
                             new_tokens.push(*emitter);
                         }

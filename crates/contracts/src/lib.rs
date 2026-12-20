@@ -135,7 +135,10 @@ pub mod syscall;
 
 mod abi;
 mod access;
+#[cfg(not(guest))] // built into the node; never compiled for the VM
+mod collections;
 mod context_typed;
+mod editions;
 mod error;
 mod event;
 pub mod gas;
@@ -143,6 +146,7 @@ mod key;
 mod managed_token;
 #[cfg(not(guest))] // built into the node; never compiled for the VM
 mod media;
+mod nft;
 mod pausable;
 #[cfg(not(guest))] // built into the node; never compiled for the VM
 mod sources;
@@ -167,9 +171,14 @@ mod world;
 
 pub use abi::{Reader, Writer};
 pub use access::{AccessControl, Ownable, DEFAULT_ADMIN};
+#[cfg(not(guest))]
+pub use collections::{
+    method as collections_method, Collections, MadeCollection, KIND_EDITIONS, KIND_NFT,
+};
 pub use context::Context;
 #[cfg(guest)]
 pub use context::{run, sys, Asset, CodeHash, HashKind};
+pub use editions::{method as editions_method, Editions, MAX_BATCH as MAX_EDITIONS_BATCH};
 pub use error::{Error, Result};
 pub use event::{Event, MAX_EVENTS_PER_TX, MAX_LOG_DATA, MAX_TOPICS};
 pub use key::key;
@@ -179,6 +188,10 @@ pub use media::{
     check_cid as check_media_cid, file_gas as media_file_gas, method as media_method, Media,
     MediaInfo, CID_LEN as MEDIA_CID_LEN, CID_PREFIX as MEDIA_CID_PREFIX,
     GAS_PER_KIB as MEDIA_GAS_PER_KIB, IPFS_BLOCK, MAX_FILE_BYTES as MAX_MEDIA_FILE_BYTES,
+};
+pub use nft::{
+    check_uri as check_nft_uri, method as nft_method, Nft, MAX_URI_LEN as MAX_NFT_URI_LEN,
+    MINTER as NFT_MINTER,
 };
 pub use pausable::Pausable;
 #[cfg(not(guest))]

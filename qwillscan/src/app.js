@@ -11,6 +11,7 @@ import * as wallet from "./wallet.js";
 import * as pages from "./pages.js";
 import * as chain from "./chain.js";
 import * as stats from "./stats.js";
+import * as nfts from "./nfts.js";
 import { setCoin, short } from "./format.js";
 
 nodeApi.adoptFromLocation();
@@ -28,6 +29,10 @@ const ROUTES = [
   [/^\/tokens$/, (_, q) => chain.tokens(q)],
   [/^\/tokens\/new$/, () => chain.createToken()],
   [/^\/token\/(0x[0-9a-fA-F]{40})$/, ([address], q) => chain.token(address.toLowerCase(), q)],
+  [/^\/nfts$/, (_, q) => nfts.collections(q)],
+  [/^\/nfts\/new$/, () => nfts.createCollection()],
+  [/^\/collection\/(0x[0-9a-fA-F]{40})$/, ([address], q) => nfts.collection(address.toLowerCase(), q)],
+  [/^\/nft\/(0x[0-9a-fA-F]{40})\/(\d+)$/, ([address, id]) => nfts.item(address.toLowerCase(), id)],
   [/^\/validators$/, () => chain.validators()],
   [/^\/validator\/([^/]+)$/, ([who]) => chain.validator(decodeURIComponent(who))],
   [/^\/epochs$/, (_, q) => chain.epochs(q)],
@@ -83,6 +88,7 @@ const NAV = [
   ["/blocks", "Blocks"],
   ["/txs", "Transactions"],
   ["/tokens", "Tokens"],
+  ["/nfts", "NFTs"],
   ["/validators", "Validators"],
   ["/charts", "Charts"],
   ["/contracts", "Contracts"],

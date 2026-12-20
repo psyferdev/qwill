@@ -70,9 +70,10 @@ pub use block::{vote_message, Block, Vote};
 pub use chain::{block_gas, tx_gas};
 pub use chain::{verify_state_proof, Chain, StateProof, StorageProof};
 pub use contracts::{
-    contract_message, media_address, sources_address, spaces_address, streams_address,
-    token_code_hash, tokens_address, Deployed, NativeEntry, Registry, World,
-    CONTRACT_MESSAGE_DOMAIN, TOKEN_ABI, TOKEN_CODE_NAME,
+    collections_address, contract_message, editions_code_hash, media_address, nft_code_hash,
+    sources_address, spaces_address, streams_address, token_code_hash, tokens_address, Deployed,
+    NativeEntry, Registry, World, CONTRACT_MESSAGE_DOMAIN, EDITIONS_ABI, EDITIONS_CODE_NAME,
+    NFT_ABI, NFT_CODE_NAME, TOKEN_ABI, TOKEN_CODE_NAME,
 };
 pub use devnet::{
     Config, Devnet, DEMO_GAS, FAUCET_AMOUNT, FAUCET_COOLDOWN_SLOTS, FAUCET_FEE_ALLOWANCE,

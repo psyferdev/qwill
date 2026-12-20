@@ -32,6 +32,11 @@ const NAME_CLAIMED: u8 = 8;
 const POSTED: u8 = 9;
 const MEDIA_ADDED: u8 = 10;
 const LOG: u8 = 11;
+const NFT_TRANSFER: u8 = 12;
+const NFT_APPROVAL: u8 = 13;
+const APPROVAL_FOR_ALL: u8 = 14;
+const EDITION_TRANSFER: u8 = 15;
+const URI_SET: u8 = 16;
 
 /// Most topics on one `Log` (like Ethereum's LOG0..LOG4).
 pub const MAX_TOPICS: usize = 4;
@@ -106,6 +111,41 @@ pub enum Event {
         size: u64,
     },
 
+    // ── Collections (`nft.rs`, `editions.rs`) ───────────────────────────────
+    /// A one-of-a-kind token moved (ERC-721 `Transfer`). From zero is a mint,
+    /// to zero a burn.
+    NftTransfer {
+        from: Address,
+        to: Address,
+        id: u64,
+    },
+    /// `approved` may move token `id` once (ERC-721 `Approval`); zero clears it.
+    NftApproval {
+        owner: Address,
+        approved: Address,
+        id: u64,
+    },
+    /// `operator` may move all of `owner`'s tokens in this collection, or no
+    /// longer may (ERC-721 and ERC-1155 `ApprovalForAll`).
+    ApprovalForAll {
+        owner: Address,
+        operator: Address,
+        approved: bool,
+    },
+    /// `amount` copies of edition `id` moved (ERC-1155 `TransferSingle`);
+    /// `operator` is who moved them. From zero is a mint, to zero a burn.
+    EditionTransfer {
+        operator: Address,
+        from: Address,
+        to: Address,
+        id: u64,
+        amount: Amount,
+    },
+    /// Token or edition `id` has a new URI (ERC-1155 `URI`, EIP-4906).
+    UriSet {
+        id: u64,
+    },
+
     // ── Any contract ───────────────────────────────────────────────────────
     /// A contract's own event, like Ethereum's logs: up to `MAX_TOPICS` 32-byte
     /// topics to search by (by convention the first names the event, for
@@ -174,6 +214,41 @@ impl Event {
                 reply_to,
             } => out.byte(POSTED).number(id).address(author).number(reply_to),
             Self::MediaAdded { owner, size } => out.byte(MEDIA_ADDED).address(owner).number(size),
+            Self::NftTransfer { from, to, id } => {
+                out.byte(NFT_TRANSFER).address(from).address(to).number(id)
+            }
+            Self::NftApproval {
+                owner,
+                approved,
+                id,
+            } => out
+                .byte(NFT_APPROVAL)
+                .address(owner)
+                .address(approved)
+                .number(id),
+            Self::ApprovalForAll {
+                owner,
+                operator,
+                approved,
+            } => out
+                .byte(APPROVAL_FOR_ALL)
+                .address(owner)
+                .address(operator)
+                .byte(u8::from(approved)),
+            Self::EditionTransfer {
+                operator,
+                from,
+                to,
+                id,
+                amount,
+            } => out
+                .byte(EDITION_TRANSFER)
+                .address(operator)
+                .address(from)
+                .address(to)
+                .number(id)
+                .amount(amount),
+            Self::UriSet { id } => out.byte(URI_SET).number(id),
             Self::Log { .. } => unreachable!("encoded above"),
         }
         .finish()
@@ -229,6 +304,35 @@ impl Event {
             MEDIA_ADDED => Self::MediaAdded {
                 owner: input.address()?,
                 size: input.number()?,
+            },
+            NFT_TRANSFER => Self::NftTransfer {
+                from: input.address()?,
+                to: input.address()?,
+                id: input.number()?,
+            },
+            NFT_APPROVAL => Self::NftApproval {
+                owner: input.address()?,
+                approved: input.address()?,
+                id: input.number()?,
+            },
+            APPROVAL_FOR_ALL => Self::ApprovalForAll {
+                owner: input.address()?,
+                operator: input.address()?,
+                approved: match input.byte()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(Error::BadInput),
+                },
+            },
+            EDITION_TRANSFER => Self::EditionTransfer {
+                operator: input.address()?,
+                from: input.address()?,
+                to: input.address()?,
+                id: input.number()?,
+                amount: input.amount()?,
+            },
+            URI_SET => Self::UriSet {
+                id: input.number()?,
             },
             LOG => {
                 let count = usize::from(input.byte()?);
